@@ -122,6 +122,22 @@ function startRemoteServer(handlers) {
         return sendJson(res, result.success ? 200 : 400, result);
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/pause') {
+        if (!handlers.pause) {
+          return sendJson(res, 501, { success: false, message: 'Pause não disponível' });
+        }
+        const result = await handlers.pause();
+        return sendJson(res, result.success ? 200 : 400, result);
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/resume') {
+        if (!handlers.resume) {
+          return sendJson(res, 501, { success: false, message: 'Resume não disponível' });
+        }
+        const result = await handlers.resume();
+        return sendJson(res, result.success ? 200 : 400, result);
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/stop') {
         const result = await handlers.stop();
         return sendJson(res, result.success ? 200 : 400, result);

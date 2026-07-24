@@ -24,6 +24,8 @@ const els = {
   audioPcMic: document.getElementById('audioPcMic'),
   audioPcBoth: document.getElementById('audioPcBoth'),
   pcAudioField: document.getElementById('pcAudioField'),
+  phoneMicField: document.getElementById('phoneMicField'),
+  phoneMicAlso: document.getElementById('phoneMicAlso'),
   audioHint: document.getElementById('audioHint'),
   modeHint: document.getElementById('modeHint'),
   optionsHint: document.getElementById('optionsHint'),
@@ -35,9 +37,16 @@ const els = {
   btnFolder: document.getElementById('btnFolder'),
   btnStart: document.getElementById('btnStart'),
   btnStartLabel: document.getElementById('btnStartLabel'),
+  btnPause: document.getElementById('btnPause'),
+  btnPauseLabel: document.getElementById('btnPauseLabel'),
+  btnPauseIcon: document.getElementById('btnPauseIcon'),
   btnStop: document.getElementById('btnStop'),
   statusPill: document.getElementById('statusPill'),
   statusText: document.getElementById('statusText'),
+  recordTimer: document.getElementById('recordTimer'),
+  recClock: document.getElementById('recClock'),
+  recClockState: document.getElementById('recClockState'),
+  recClockTime: document.getElementById('recClockTime'),
   hintText: document.getElementById('hintText'),
   connStatus: document.getElementById('connStatus'),
   qualityTitle: document.getElementById('qualityTitle'),
@@ -85,9 +94,14 @@ let connection = 'usb';
 let connFeedback = { text: '', state: '' };
 let screenBehavior = 'keep'; // keep | default | off
 let isActive = false;
+let isPaused = false;
+let isFinalizing = false;
 let isConnecting = false;
 let sessionHadAudio = false;
 let sessionAudioSource = 'none';
+let timerBaseElapsedMs = 0;
+let timerStartedAt = null;
+let timerInterval = null;
 
 const IP_HOST_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 
@@ -103,7 +117,15 @@ const AUDIO_HINTS = {
   'pc-mic': 'Só microfone do computador (Mic/Aux no OBS).',
   'pc-both': 'Áudio interno + microfone juntos no OBS — sync ao parar.',
   phone: 'Áudio interno do celular via scrcpy — sem OBS.',
+  'phone-mic': 'Áudio do celular + microfone do PC (OBS) — mix ao encerrar.',
 };
+
+const PAUSE_ICON = '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+const RESUME_ICON = '<path d="M8 5v14l11-7z"/>';
+const STOP_BTN_HTML = `
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
+    Encerrar
+  `;
 
 function connLabel() {
   return connection === 'wifi' ? 'Wi‑Fi' : 'USB';
@@ -113,8 +135,85 @@ function isPcAudio(audio) {
   return audio === 'pc-desktop' || audio === 'pc-mic' || audio === 'pc-both';
 }
 
+function usesObsAudio(audio) {
+  return isPcAudio(audio) || audio === 'phone-mic';
+}
+
 function isKnownAudioSource(audio) {
-  return audio === 'none' || audio === 'phone' || isPcAudio(audio);
+  return audio === 'none' || audio === 'phone' || audio === 'phone-mic' || isPcAudio(audio);
+}
+
+function formatElapsed(ms) {
+  const total = Math.max(0, Math.floor((ms || 0) / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function getDisplayElapsedMs() {
+  let ms = timerBaseElapsedMs;
+  if (isActive && !isPaused && timerStartedAt) {
+    ms += Date.now() - timerStartedAt;
+  }
+  return ms;
+}
+
+function syncTimerDisplay() {
+  const text = formatElapsed(getDisplayElapsedMs());
+  if (els.recordTimer) {
+    const showPill = isActive && mode === 'record';
+    els.recordTimer.hidden = !showPill;
+    if (showPill) els.recordTimer.textContent = text;
+  }
+  if (els.recClockTime) els.recClockTime.textContent = text;
+  if (els.recClockState) {
+    els.recClockState.textContent = isPaused ? 'Pausado' : (isFinalizing ? 'A finalizar' : 'Gravando');
+  }
+  if (els.recClock) {
+    const showClock = isActive && mode === 'record';
+    els.recClock.hidden = !showClock;
+    els.recClock.classList.toggle('visible', showClock);
+    els.recClock.classList.toggle('is-paused', !!isPaused);
+  }
+}
+
+function startTimerTicker(elapsedMs = 0, running = true) {
+  stopTimerTicker(false);
+  timerBaseElapsedMs = Math.max(0, Number(elapsedMs) || 0);
+  timerStartedAt = running ? Date.now() : null;
+  syncTimerDisplay();
+  if (running) {
+    timerInterval = setInterval(syncTimerDisplay, 200);
+  }
+}
+
+function pauseTimerTicker(elapsedMs) {
+  timerBaseElapsedMs = elapsedMs != null ? Math.max(0, Number(elapsedMs) || 0) : getDisplayElapsedMs();
+  timerStartedAt = null;
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+  syncTimerDisplay();
+}
+
+function stopTimerTicker(hideClock = true) {
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+  timerBaseElapsedMs = 0;
+  timerStartedAt = null;
+  if (els.recordTimer) {
+    els.recordTimer.hidden = true;
+    els.recordTimer.textContent = '00:00:00';
+  }
+  if (els.recClockTime) els.recClockTime.textContent = '00:00:00';
+  if (hideClock && els.recClock) {
+    els.recClock.hidden = true;
+    els.recClock.classList.remove('visible', 'is-paused');
+  }
 }
 
 function getAudioSource() {
@@ -158,6 +257,8 @@ function updateSessionCopy() {
       els.hintText.textContent = `Gravar via ${connLabel()}: vídeo + interno e microfone → sync.`;
     } else if (audio === 'phone') {
       els.hintText.textContent = `Gravar via ${connLabel()}: vídeo + áudio interno do celular.`;
+    } else if (audio === 'phone-mic') {
+      els.hintText.textContent = `Gravar via ${connLabel()}: celular + microfone do PC → mix.`;
     } else {
       els.hintText.textContent = `Gravar via ${connLabel()}: só vídeo scrcpy.`;
     }
@@ -165,18 +266,20 @@ function updateSessionCopy() {
 
   if (!isActive && els.filePath && isRecord) {
     const current = els.filePath.textContent || '';
-    const isResult = /^(Salvo:|Próximo:)/.test(current);
+    const isResult = /^(Salvo:|Pronto:|Vídeo guardado|Próximo:)/.test(current);
     if (!isResult) {
       if (audio === 'pc-desktop') {
-        els.filePath.textContent = 'Ao parar: salva vídeo e gera -sync com áudio interno';
+        els.filePath.textContent = 'Ao encerrar: junta vídeo + áudio interno (−sync)';
       } else if (audio === 'pc-mic') {
-        els.filePath.textContent = 'Ao parar: salva vídeo e gera -sync com microfone';
+        els.filePath.textContent = 'Ao encerrar: junta vídeo + microfone (−sync)';
       } else if (audio === 'pc-both') {
-        els.filePath.textContent = 'Ao parar: salva vídeo e gera -sync com interno + microfone';
+        els.filePath.textContent = 'Ao encerrar: junta vídeo + interno e microfone (−sync)';
+      } else if (audio === 'phone-mic') {
+        els.filePath.textContent = 'Ao encerrar: mistura celular + microfone (−sync)';
       } else if (audio === 'phone') {
-        els.filePath.textContent = 'Ao parar: salva vídeo com áudio do celular';
+        els.filePath.textContent = 'Ao encerrar: guarda vídeo com áudio do celular';
       } else {
-        els.filePath.textContent = 'Ao parar: salva só o vídeo scrcpy';
+        els.filePath.textContent = 'Ao encerrar: guarda só o vídeo scrcpy';
       }
     }
   }
@@ -309,6 +412,7 @@ function syncScreenUI() {
 function syncAudioUI() {
   const audio = getAudioSource();
   const pcSelected = isPcAudio(audio);
+  const phoneSelected = audio === 'phone' || audio === 'phone-mic';
 
   const topMap = {
     none: els.audioOff,
@@ -317,7 +421,7 @@ function syncAudioUI() {
   };
   Object.entries(topMap).forEach(([key, btn]) => {
     if (!btn) return;
-    const active = key === 'pc' ? pcSelected : audio === key;
+    const active = key === 'pc' ? pcSelected : key === 'phone' ? phoneSelected : audio === key;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-checked', active ? 'true' : 'false');
     btn.disabled = isActive;
@@ -325,6 +429,14 @@ function syncAudioUI() {
 
   if (els.pcAudioField) {
     els.pcAudioField.classList.toggle('hidden', !pcSelected || mode !== 'record');
+  }
+
+  if (els.phoneMicField) {
+    els.phoneMicField.classList.toggle('hidden', !phoneSelected || mode !== 'record');
+  }
+  if (els.phoneMicAlso) {
+    els.phoneMicAlso.checked = audio === 'phone-mic';
+    els.phoneMicAlso.disabled = isActive;
   }
 
   const pcMap = {
@@ -341,7 +453,7 @@ function syncAudioUI() {
   });
 
   if (els.audioSource) els.audioSource.value = audio;
-  if (els.useObsAudio) els.useObsAudio.checked = pcSelected;
+  if (els.useObsAudio) els.useObsAudio.checked = usesObsAudio(audio);
   if (els.audioHint) els.audioHint.textContent = AUDIO_HINTS[audio] || '';
 }
 
@@ -351,11 +463,13 @@ function setAudioMode(next) {
   if (next === 'pc') {
     const current = getAudioSource();
     audio = isPcAudio(current) ? current : 'pc-desktop';
+  } else if (next === 'phone') {
+    audio = els.phoneMicAlso?.checked ? 'phone-mic' : 'phone';
   } else if (!isKnownAudioSource(next)) {
     audio = next ? 'pc-desktop' : 'none';
   }
   if (els.audioSource) els.audioSource.value = audio;
-  if (els.useObsAudio) els.useObsAudio.checked = isPcAudio(audio);
+  if (els.useObsAudio) els.useObsAudio.checked = usesObsAudio(audio);
   syncAudioUI();
   applyModeUI();
   window.api.saveSettings(getSettings());
@@ -373,7 +487,7 @@ function getSettings() {
     maxSize: els.maxSize.value,
     format: els.format.value,
     audioSource,
-    useObsAudio: isPcAudio(audioSource),
+    useObsAudio: usesObsAudio(audioSource),
     stayAwake: screenBehavior === 'keep',
     turnScreenOff: screenBehavior === 'off',
   };
@@ -444,7 +558,7 @@ function setControlsEnabled(enabled) {
     els.modeCapture, els.modeRecord, els.connUsb, els.connWifi, els.wifiAddress,
     els.btnClearWifi, els.btnConnectWifi, els.bitrate, els.maxFps, els.maxSize, els.format,
     els.audioOff, els.audioPc, els.audioPhone, els.audioPcDesktop, els.audioPcMic, els.audioPcBoth,
-    els.btnFolder, els.screenKeep, els.screenDefault, els.screenOff,
+    els.phoneMicAlso, els.btnFolder, els.screenKeep, els.screenDefault, els.screenOff,
   ].forEach((el) => {
     if (el) el.disabled = !enabled;
   });
@@ -641,45 +755,173 @@ function enhancePhysicalSelects() {
 
 enhancePhysicalSelects();
 
+function setPauseButtonUI(paused) {
+  if (!els.btnPause) return;
+  if (els.btnPauseLabel) els.btnPauseLabel.textContent = paused ? 'Retomar' : 'Pausar';
+  if (els.btnPauseIcon) {
+    els.btnPauseIcon.innerHTML = paused ? RESUME_ICON : PAUSE_ICON;
+  }
+}
+
+function setFinalizeUI(phasePayload = {}) {
+  isFinalizing = true;
+  const phase = phasePayload.phase || 'stopping';
+  const label = phasePayload.label
+    || (phase === 'syncing'
+      ? 'SINCRONIZANDO (COMPLETO)'
+      : phase === 'joining'
+        ? 'JUNTANDO SEGMENTOS'
+        : 'ENCERRANDO');
+
+  if (els.statusPill) {
+    els.statusPill.classList.add('active', 'finalizing');
+    els.statusPill.classList.remove('paused');
+  }
+  if (els.statusText) els.statusText.textContent = label;
+  if (els.recordTimer) els.recordTimer.hidden = mode !== 'record';
+  if (els.recClock && mode === 'record') {
+    els.recClock.hidden = false;
+    els.recClock.classList.add('visible');
+    els.recClock.classList.remove('is-paused');
+    if (els.recClockState) {
+      els.recClockState.textContent = phase === 'syncing' ? 'A sincronizar' : 'A finalizar';
+    }
+    if (els.recClockTime && phasePayload.finalDur != null) {
+      const total = Math.max(0, Math.floor(Number(phasePayload.finalDur) || 0));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      els.recClockTime.textContent = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+  }
+
+  if (els.btnPause) {
+    els.btnPause.disabled = true;
+    els.btnPause.classList.toggle('visible', mode === 'record');
+  }
+  if (els.btnStop) {
+    els.btnStop.classList.add('visible');
+    els.btnStop.disabled = true;
+    if (phase === 'syncing') els.btnStop.textContent = 'Sync completo…';
+    else if (phase === 'joining') els.btnStop.textContent = 'Juntando…';
+    else els.btnStop.textContent = 'Encerrando…';
+  }
+  if (els.btnStart) els.btnStart.style.display = 'none';
+
+  if (els.filePath) {
+    els.filePath.classList.remove('is-ok', 'is-warn');
+    els.filePath.textContent = phasePayload.message
+      || (phase === 'syncing'
+        ? 'A sincronizar sem cortar vídeo nem áudio…'
+        : phase === 'joining'
+          ? 'A juntar segmentos…'
+          : 'A encerrar a captura…');
+  }
+}
+
+function applyStopResult(result = {}) {
+  isFinalizing = false;
+  setActiveState(false);
+  if (els.filePath) {
+    els.filePath.classList.remove('is-ok', 'is-warn');
+    if (result.videoPath) {
+      let prefix = 'Salvo: ';
+      if (result.synced && result.complete !== false) prefix = 'Salvo (sync completo): ';
+      else if (result.synced) prefix = 'Salvo (sync): ';
+      else if (result.mergeOk === false) prefix = 'Salvo (sem sync): ';
+      els.filePath.textContent = prefix + result.videoPath;
+      els.filePath.classList.add(result.mergeOk === false ? 'is-warn' : 'is-ok');
+    } else {
+      els.filePath.textContent = result.message || 'Captura encerrada';
+    }
+  }
+  if (els.statusText && result.mergeOk === false) {
+    els.statusText.textContent = 'Guardado · sync incompleto';
+  } else if (els.statusText && result.synced) {
+    els.statusText.textContent = 'Pronto · sync completo';
+  }
+  if (els.hintText && result.message) {
+    els.hintText.textContent = result.message;
+  }
+}
+
 function setActiveState(active, info = {}) {
   isActive = active;
-  setControlsEnabled(!active);
+  isPaused = !!(active && info.isPaused);
+  if (!active) isFinalizing = false;
+  setControlsEnabled(!active && !isFinalizing);
 
   if (active) {
     els.statusPill.classList.add('active');
+    els.statusPill.classList.toggle('paused', isPaused);
+    els.statusPill.classList.remove('finalizing');
     if (mode === 'record') {
-      if (sessionAudioSource === 'pc-desktop') els.statusText.textContent = 'GRAVANDO · INTERNO';
-      else if (sessionAudioSource === 'pc-mic') els.statusText.textContent = 'GRAVANDO · MIC';
-      else if (sessionAudioSource === 'pc-both') els.statusText.textContent = 'GRAVANDO · AMBOS';
-      else if (sessionAudioSource === 'phone') els.statusText.textContent = 'GRAVANDO · CELULAR';
-      else els.statusText.textContent = 'GRAVANDO';
+      let label = 'GRAVANDO';
+      if (isPaused) label = 'PAUSADO';
+      else if (sessionAudioSource === 'pc-desktop') label = 'GRAVANDO · INTERNO';
+      else if (sessionAudioSource === 'pc-mic') label = 'GRAVANDO · MIC';
+      else if (sessionAudioSource === 'pc-both') label = 'GRAVANDO · AMBOS';
+      else if (sessionAudioSource === 'phone-mic') label = 'GRAVANDO · CEL+MIC';
+      else if (sessionAudioSource === 'phone') label = 'GRAVANDO · CELULAR';
+      els.statusText.textContent = label;
     } else {
       els.statusText.textContent = 'CAPTURANDO';
     }
     els.btnStart.style.display = 'none';
+    if (els.btnPause) {
+      const showPause = mode === 'record';
+      els.btnPause.classList.toggle('visible', showPause);
+      els.btnPause.disabled = false;
+      setPauseButtonUI(isPaused);
+    }
     els.btnStop.classList.add('visible');
     els.btnStop.disabled = false;
-    if (info.videoPath) {
-      els.filePath.textContent = info.videoPath;
-    } else if (mode === 'capture') {
-      els.filePath.textContent = 'Espelhamento ativo (sem arquivo)';
-    } else if (sessionAudioSource === 'pc-desktop') {
-      els.filePath.textContent = 'Gravando vídeo + áudio interno do PC…';
-    } else if (sessionAudioSource === 'pc-mic') {
-      els.filePath.textContent = 'Gravando vídeo + microfone do PC…';
-    } else if (sessionAudioSource === 'pc-both') {
-      els.filePath.textContent = 'Gravando vídeo + interno e microfone…';
-    } else if (sessionAudioSource === 'phone') {
-      els.filePath.textContent = 'Gravando vídeo + áudio do celular…';
+
+    if (mode === 'record') {
+      if (isPaused) {
+        pauseTimerTicker(info.elapsedMs != null ? info.elapsedMs : getDisplayElapsedMs());
+      } else {
+        startTimerTicker(info.elapsedMs || 0, true);
+      }
     } else {
-      els.filePath.textContent = 'Gravando só vídeo…';
+      stopTimerTicker();
+    }
+
+    if (els.filePath) {
+      els.filePath.classList.remove('is-ok', 'is-warn');
+      if (info.videoPath) {
+        els.filePath.textContent = info.videoPath;
+      } else if (mode === 'capture') {
+        els.filePath.textContent = 'Espelhamento ativo (sem arquivo)';
+    } else if (isPaused) {
+      els.filePath.textContent = 'Pausado — espelho mantido. Retomar ou Encerrar';
+    } else if (sessionAudioSource === 'pc-desktop') {
+        els.filePath.textContent = 'Gravando vídeo + áudio interno do PC…';
+      } else if (sessionAudioSource === 'pc-mic') {
+        els.filePath.textContent = 'Gravando vídeo + microfone do PC…';
+      } else if (sessionAudioSource === 'pc-both') {
+        els.filePath.textContent = 'Gravando vídeo + interno e microfone…';
+      } else if (sessionAudioSource === 'phone-mic') {
+        els.filePath.textContent = 'Gravando vídeo + celular + microfone…';
+      } else if (sessionAudioSource === 'phone') {
+        els.filePath.textContent = 'Gravando vídeo + áudio do celular…';
+      } else {
+        els.filePath.textContent = 'Gravando só vídeo…';
+      }
     }
   } else {
     sessionHadAudio = false;
     sessionAudioSource = 'none';
-    els.statusPill.classList.remove('active');
+    isPaused = false;
+    stopTimerTicker();
+    els.statusPill.classList.remove('active', 'paused', 'finalizing');
     els.btnStart.style.display = 'flex';
     els.btnStart.disabled = false;
+    if (els.btnPause) {
+      els.btnPause.classList.remove('visible');
+      els.btnPause.disabled = false;
+      setPauseButtonUI(false);
+    }
     els.btnStop.classList.remove('visible');
     applyModeUI();
   }
@@ -826,6 +1068,15 @@ if (els.audioPhone) els.audioPhone.addEventListener('click', () => setAudioMode(
 if (els.audioPcDesktop) els.audioPcDesktop.addEventListener('click', () => setAudioMode('pc-desktop'));
 if (els.audioPcMic) els.audioPcMic.addEventListener('click', () => setAudioMode('pc-mic'));
 if (els.audioPcBoth) els.audioPcBoth.addEventListener('click', () => setAudioMode('pc-both'));
+if (els.phoneMicAlso) {
+  els.phoneMicAlso.addEventListener('change', () => {
+    if (isActive) return;
+    const current = getAudioSource();
+    if (current === 'phone' || current === 'phone-mic') {
+      setAudioMode(els.phoneMicAlso.checked ? 'phone-mic' : 'phone');
+    }
+  });
+}
 
 els.btnFolder.addEventListener('click', async () => {
   const result = await window.api.chooseFolder();
@@ -834,6 +1085,22 @@ els.btnFolder.addEventListener('click', async () => {
     els.filePath.textContent = 'Próximo: ' + result.preview;
   }
 });
+
+function normalizeSessionAudio(audioSource, useObsAudio) {
+  if (
+    audioSource === 'none'
+    || audioSource === 'pc-desktop'
+    || audioSource === 'pc-mic'
+    || audioSource === 'pc-both'
+    || audioSource === 'phone'
+    || audioSource === 'phone-mic'
+  ) {
+    return audioSource;
+  }
+  if (audioSource === 'pc') return 'pc-desktop';
+  if (typeof useObsAudio === 'boolean') return useObsAudio ? 'pc-desktop' : 'none';
+  return 'none';
+}
 
 els.btnStart.addEventListener('click', async () => {
   if (connection === 'wifi') {
@@ -850,7 +1117,7 @@ els.btnStart.addEventListener('click', async () => {
 
   const settings = getSettings();
   sessionAudioSource = settings.mode === 'record' ? settings.audioSource : 'none';
-  sessionHadAudio = isPcAudio(sessionAudioSource);
+  sessionHadAudio = usesObsAudio(sessionAudioSource);
   const result = await window.api.startRecording(settings);
 
   if (result.success) {
@@ -864,70 +1131,111 @@ els.btnStart.addEventListener('click', async () => {
   }
 });
 
+if (els.btnPause) {
+  els.btnPause.addEventListener('click', async () => {
+    if (!isActive || mode !== 'record') return;
+    els.btnPause.disabled = true;
+    try {
+      if (isPaused) {
+        els.btnPauseLabel.textContent = 'Retomando…';
+        const result = await window.api.resumeRecording();
+        if (result.success) {
+          setActiveState(true, { ...result, isPaused: false });
+        } else {
+          alert(result.message || 'Falha ao retomar');
+          setPauseButtonUI(true);
+        }
+      } else {
+        els.btnPauseLabel.textContent = 'Pausando…';
+        const result = await window.api.pauseRecording();
+        if (result.success) {
+          setActiveState(true, { ...result, isPaused: true });
+        } else {
+          alert(result.message || 'Falha ao pausar');
+          setPauseButtonUI(false);
+        }
+      }
+    } catch (err) {
+      alert(err.message || String(err));
+    }
+    els.btnPause.disabled = false;
+  });
+}
+
 els.btnStop.addEventListener('click', async () => {
   els.btnStop.disabled = true;
-  const syncing = isPcAudio(sessionAudioSource);
-  els.btnStop.textContent = syncing ? 'Sincronizando…' : 'Parando…';
-  if (syncing) els.statusText.textContent = 'SINCRONIZANDO';
+  if (els.btnPause) els.btnPause.disabled = true;
+  setFinalizeUI({
+    phase: 'stopping',
+    label: 'ENCERRANDO',
+    message: usesObsAudio(sessionAudioSource)
+      ? 'A encerrar — o áudio será sincronizado a seguir…'
+      : 'A encerrar e a guardar…',
+    needsAudioSync: usesObsAudio(sessionAudioSource),
+  });
 
   const result = await window.api.stopRecording();
 
   if (result.success) {
-    setActiveState(false);
-    if (result.videoPath) {
-      els.filePath.textContent = 'Salvo: ' + result.videoPath;
-    } else {
-      els.filePath.textContent = result.message || 'Captura encerrada';
-    }
+    applyStopResult(result);
   } else {
     alert(result.message);
+    isFinalizing = false;
     if (isActive) {
-      if (mode === 'record') {
-        if (sessionAudioSource === 'pc-desktop') els.statusText.textContent = 'GRAVANDO · INTERNO';
-        else if (sessionAudioSource === 'pc-mic') els.statusText.textContent = 'GRAVANDO · MIC';
-        else if (sessionAudioSource === 'pc-both') els.statusText.textContent = 'GRAVANDO · AMBOS';
-        else if (sessionAudioSource === 'phone') els.statusText.textContent = 'GRAVANDO · CELULAR';
-        else els.statusText.textContent = 'GRAVANDO';
-      } else {
-        els.statusText.textContent = 'CAPTURANDO';
-      }
+      setActiveState(true, { isPaused, elapsedMs: getDisplayElapsedMs(), videoPath: els.filePath?.textContent });
+    } else {
+      setActiveState(false);
     }
   }
 
   els.btnStop.disabled = false;
-  els.btnStop.innerHTML = `
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
-    Parar
-  `;
+  if (els.btnPause) els.btnPause.disabled = false;
+  els.btnStop.innerHTML = STOP_BTN_HTML;
 });
 
 window.api.onRecordingStarted((data) => {
   if (data.mode) mode = data.mode;
-  if (
-    data.audioSource === 'none'
-    || data.audioSource === 'pc-desktop'
-    || data.audioSource === 'pc-mic'
-    || data.audioSource === 'pc-both'
-    || data.audioSource === 'phone'
-  ) {
-    sessionAudioSource = data.audioSource;
-  } else if (data.audioSource === 'pc') {
-    sessionAudioSource = 'pc-desktop';
-  } else if (typeof data.useObsAudio === 'boolean') {
-    sessionAudioSource = data.useObsAudio ? 'pc-desktop' : 'none';
-  } else if (!sessionHadAudio) {
+  sessionAudioSource = normalizeSessionAudio(data.audioSource, data.useObsAudio)
+    || (sessionHadAudio ? sessionAudioSource : (mode === 'record' ? getAudioSource() : 'none'));
+  if (!isKnownAudioSource(sessionAudioSource)) {
     sessionAudioSource = mode === 'record' ? getAudioSource() : 'none';
   }
-  sessionHadAudio = isPcAudio(sessionAudioSource);
-  setActiveState(true, data);
+  sessionHadAudio = usesObsAudio(sessionAudioSource);
+  isFinalizing = false;
+  setActiveState(true, { ...data, isPaused: false });
 });
 
-window.api.onRecordingStopped(() => {
-  setActiveState(false);
+if (window.api.onRecordingPaused) {
+  window.api.onRecordingPaused((data) => {
+    setActiveState(true, { ...data, isPaused: true });
+  });
+}
+
+if (window.api.onRecordingResumed) {
+  window.api.onRecordingResumed((data) => {
+    setActiveState(true, { ...data, isPaused: false });
+  });
+}
+
+if (window.api.onRecordingFinalize) {
+  window.api.onRecordingFinalize((data) => {
+    setFinalizeUI(data || {});
+  });
+}
+
+window.api.onRecordingStopped((data) => {
+  // Resultado final: se o click local já aplicou via await, ainda é idempotente.
+  if (data && (data.videoPath || data.message)) {
+    applyStopResult(data);
+  } else {
+    isFinalizing = false;
+    setActiveState(false);
+  }
 });
 
 window.api.onRecordingError((msg) => {
   alert('Erro: ' + msg);
+  isFinalizing = false;
   setActiveState(false);
 });
 
@@ -1042,13 +1350,14 @@ window.api.getStatus().then((status) => {
       || s.audioSource === 'pc-mic'
       || s.audioSource === 'pc-both'
       || s.audioSource === 'phone'
+      || s.audioSource === 'phone-mic'
     )
       ? s.audioSource
       : (s.audioSource === 'pc'
         ? 'pc-desktop'
         : (s.useObsAudio === false ? 'none' : 'pc-desktop'));
     if (els.audioSource) els.audioSource.value = audio;
-    els.useObsAudio.checked = isPcAudio(audio);
+    els.useObsAudio.checked = usesObsAudio(audio);
     els.stayAwake.checked = s.stayAwake !== false;
     els.turnScreenOff.checked = !!s.turnScreenOff;
     if (els.stayAwake.checked && els.turnScreenOff.checked) {
@@ -1060,22 +1369,22 @@ window.api.getStatus().then((status) => {
   syncScreenUI();
   updateWifiFieldUI();
   if (status.isRecording) {
-    if (
-      status.audioSource === 'none'
-      || status.audioSource === 'pc-desktop'
-      || status.audioSource === 'pc-mic'
-      || status.audioSource === 'pc-both'
-      || status.audioSource === 'phone'
-    ) {
-      sessionAudioSource = status.audioSource;
-    } else if (status.audioSource === 'pc') {
-      sessionAudioSource = 'pc-desktop';
-    } else {
-      sessionAudioSource = status.useObsAudio ? 'pc-desktop' : 'none';
-    }
-    sessionHadAudio = isPcAudio(sessionAudioSource);
+    sessionAudioSource = normalizeSessionAudio(status.audioSource, status.useObsAudio);
+    sessionHadAudio = usesObsAudio(sessionAudioSource);
     if (status.mode) mode = status.mode;
-    setActiveState(true, { videoPath: status.videoPath });
+    setActiveState(true, {
+      videoPath: status.videoPath,
+      isPaused: !!status.isPaused,
+      elapsedMs: status.elapsedMs || 0,
+    });
+  } else if (status.isFinalizing) {
+    sessionAudioSource = normalizeSessionAudio(status.audioSource, status.useObsAudio);
+    sessionHadAudio = usesObsAudio(sessionAudioSource);
+    if (status.mode) mode = status.mode;
+    setFinalizeUI({
+      phase: status.finalizePhase || 'stopping',
+      needsAudioSync: usesObsAudio(sessionAudioSource),
+    });
   }
   if (status.remote) showRemoteInfo(status.remote);
 });

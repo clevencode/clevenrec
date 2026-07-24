@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   startRecording: (options) => ipcRenderer.invoke('start-recording', options),
+  pauseRecording: () => ipcRenderer.invoke('pause-recording'),
+  resumeRecording: () => ipcRenderer.invoke('resume-recording'),
   stopRecording: () => ipcRenderer.invoke('stop-recording'),
   getStatus: () => ipcRenderer.invoke('get-status'),
   getRemoteInfo: () => ipcRenderer.invoke('get-remote-info'),
@@ -25,7 +27,10 @@ contextBridge.exposeInMainWorld('api', {
   openPath: (target) => ipcRenderer.invoke('open-path', target),
 
   onRecordingStarted: (callback) => ipcRenderer.on('recording-started', (event, data) => callback(data)),
-  onRecordingStopped: (callback) => ipcRenderer.on('recording-stopped', () => callback()),
+  onRecordingPaused: (callback) => ipcRenderer.on('recording-paused', (event, data) => callback(data)),
+  onRecordingResumed: (callback) => ipcRenderer.on('recording-resumed', (event, data) => callback(data)),
+  onRecordingFinalize: (callback) => ipcRenderer.on('recording-finalize', (event, data) => callback(data)),
+  onRecordingStopped: (callback) => ipcRenderer.on('recording-stopped', (event, data) => callback(data)),
   onRecordingError: (callback) => ipcRenderer.on('recording-error', (event, msg) => callback(msg)),
   onStatusText: (callback) => ipcRenderer.on('status-text', (event, text) => callback(text)),
   onUpdateStatus: (callback) => ipcRenderer.on('update-status', (event, data) => callback(data)),

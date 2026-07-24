@@ -35,8 +35,26 @@
       font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 16px;
     }
     .status.on { color: var(--danger); border-color: rgba(255,92,92,.4); }
+    .status.paused { color: #f0c14b; border-color: rgba(240,193,75,.4); }
+    .status.finalizing { color: #9ec8ff; border-color: rgba(100,160,255,.4); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #555; }
     .status.on .dot { background: var(--danger); box-shadow: 0 0 10px var(--danger); }
+    .status.paused .dot { background: #f0c14b; box-shadow: 0 0 10px #f0c14b; }
+    .status.finalizing .dot { background: #6aa8ff; box-shadow: 0 0 10px #6aa8ff; }
+    .timer {
+      font-family: ui-monospace, monospace; font-size: 12px; color: var(--accent); margin-left: 4px;
+    }
+    .rec-clock {
+      display: none; flex-direction: column; align-items: center; gap: 4px;
+      padding: 14px; margin-bottom: 12px; border-radius: 14px;
+      background: rgba(61,222,168,.08); border: 1px solid rgba(61,222,168,.25);
+    }
+    .rec-clock.show { display: flex; }
+    .rec-clock.paused { border-color: rgba(240,193,75,.4); background: rgba(240,193,75,.08); }
+    .rec-clock-state { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+    .rec-clock.paused .rec-clock-state { color: #f0c14b; }
+    .rec-clock-time { font-family: ui-monospace, monospace; font-size: 32px; font-weight: 700; color: var(--accent); letter-spacing: .04em; }
+    .rec-clock.paused .rec-clock-time { color: #f0c14b; }
     .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
     .modes button {
       border: 1px solid var(--line); background: var(--card); color: var(--muted);
@@ -121,8 +139,19 @@
       font: inherit; font-size: 16px; font-weight: 700; margin-bottom: 10px;
     }
     .btn-go { background: var(--accent); color: #062319; }
+    .btn-pause {
+      background: #f0c14b; color: #1a1408; display: none;
+    }
+    .btn-pause.show { display: block; }
     .btn-stop { background: var(--danger); color: #fff; display: none; }
     .btn-stop.show { display: block; }
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .btn-row .btn { margin-bottom: 0; }
+    .phone-mic-row {
+      display: flex; align-items: center; gap: 10px; margin: 8px 0 4px;
+      font-size: 13px; color: var(--text);
+    }
+    .phone-mic-row input { width: 16px; height: 16px; accent-color: var(--accent); }
     .btn:disabled { opacity: .5; }
     .err { color: #ff8d8d; font-size: 13px; margin-top: 8px; }
   </style>
@@ -131,7 +160,7 @@
   <h1>Cleven<span>Rec</span></h1>
   <div class="sub">Controle remoto · mesmo Wi‑Fi do PC</div>
 
-  <div class="status" id="status"><span class="dot"></span><span id="statusText">Conectando…</span></div>
+  <div class="status" id="status"><span class="dot"></span><span id="statusText">Conectando…</span><span class="timer" id="recordTimer" hidden>00:00:00</span></div>
 
   <div class="modes">
     <button type="button" id="mCapture" class="active">Capturar</button>
@@ -169,6 +198,10 @@
       <button type="button" id="audioPcMic">Microfone</button>
       <button type="button" id="audioPcBoth">Ambos</button>
     </div>
+    <label class="phone-mic-row" id="phoneMicField" style="display:none">
+      <input type="checkbox" id="phoneMicAlso">
+      <span>Microfone do PC também</span>
+    </label>
     <div class="options-hint" id="audioHint">Áudio interno do computador via OBS — sync ao parar.</div>
     <input type="hidden" id="audioSource" value="pc-desktop">
     <input type="checkbox" id="useObsAudio" checked hidden>
@@ -220,8 +253,15 @@
   </div>
 
   <div class="msg" id="msg">Pronto</div>
+  <div class="rec-clock" id="recClock">
+    <span class="rec-clock-state" id="recClockState">Gravando</span>
+    <span class="rec-clock-time" id="recClockTime">00:00:00</span>
+  </div>
   <button class="btn btn-go" id="btnStart" type="button">Iniciar</button>
-  <button class="btn btn-stop" id="btnStop" type="button">Parar</button>
+  <div class="btn-row" id="activeActions">
+    <button class="btn btn-pause" id="btnPause" type="button">Pausar</button>
+    <button class="btn btn-stop" id="btnStop" type="button">Encerrar</button>
+  </div>
   <div class="err" id="err"></div>
 
   <script>
@@ -229,8 +269,13 @@
     let connection = 'usb';
     let screenBehavior = 'keep';
     let active = false;
+    let isPaused = false;
+    let isFinalizing = false;
     let sessionHadAudio = false;
     let sessionAudioSource = 'none';
+    let timerBaseElapsedMs = 0;
+    let timerStartedAt = null;
+    let timerInterval = null;
 
     const SCREEN_HINTS = {
       keep: 'Mantém a tela acesa durante a sessão.',
@@ -244,6 +289,7 @@
       'pc-mic': 'Só microfone do PC (Mic/Aux no OBS).',
       'pc-both': 'Áudio interno + microfone juntos no OBS.',
       phone: 'Áudio interno do celular via scrcpy — sem OBS.',
+      'phone-mic': 'Áudio do celular + microfone do PC — mix ao encerrar.',
     };
 
     const $ = (id) => document.getElementById(id);
@@ -252,8 +298,72 @@
       return audio === 'pc-desktop' || audio === 'pc-mic' || audio === 'pc-both';
     }
 
+    function usesObsAudio(audio) {
+      return isPcAudio(audio) || audio === 'phone-mic';
+    }
+
     function isKnownAudioSource(audio) {
-      return audio === 'none' || audio === 'phone' || isPcAudio(audio);
+      return audio === 'none' || audio === 'phone' || audio === 'phone-mic' || isPcAudio(audio);
+    }
+
+    function formatElapsed(ms) {
+      const total = Math.max(0, Math.floor((ms || 0) / 1000));
+      const h = Math.floor(total / 3600);
+      const m = Math.floor((total % 3600) / 60);
+      const s = total % 60;
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    function getDisplayElapsedMs() {
+      let ms = timerBaseElapsedMs;
+      if (active && !isPaused && timerStartedAt) ms += Date.now() - timerStartedAt;
+      return ms;
+    }
+
+    function syncTimerDisplay() {
+      const text = formatElapsed(getDisplayElapsedMs());
+      const el = $('recordTimer');
+      if (el) {
+        const show = active && mode === 'record';
+        el.hidden = !show;
+        if (show) el.textContent = text;
+      }
+      if ($('recClockTime')) $('recClockTime').textContent = text;
+      if ($('recClockState')) $('recClockState').textContent = isPaused ? 'Pausado' : 'Gravando';
+      if ($('recClock')) {
+        const show = active && mode === 'record';
+        $('recClock').classList.toggle('show', show);
+        $('recClock').classList.toggle('paused', !!isPaused);
+      }
+    }
+
+    function startTimerTicker(elapsedMs = 0, running = true) {
+      if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+      timerBaseElapsedMs = Math.max(0, Number(elapsedMs) || 0);
+      timerStartedAt = running ? Date.now() : null;
+      syncTimerDisplay();
+      if (running) timerInterval = setInterval(syncTimerDisplay, 200);
+    }
+
+    function pauseTimerTicker(elapsedMs) {
+      timerBaseElapsedMs = elapsedMs != null ? Math.max(0, Number(elapsedMs) || 0) : getDisplayElapsedMs();
+      timerStartedAt = null;
+      if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+      syncTimerDisplay();
+    }
+
+    function stopTimerTicker() {
+      if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+      timerBaseElapsedMs = 0;
+      timerStartedAt = null;
+      if ($('recordTimer')) {
+        $('recordTimer').hidden = true;
+        $('recordTimer').textContent = '00:00:00';
+      }
+      if ($('recClockTime')) $('recClockTime').textContent = '00:00:00';
+      if ($('recClock')) {
+        $('recClock').classList.remove('show', 'paused');
+      }
     }
 
     function getAudioSource() {
@@ -268,7 +378,7 @@
         'mCapture', 'mRecord', 'cUsb', 'cWifi', 'wifiAddress', 'btnClearWifi', 'btnConnectWifi',
         'bitrate', 'maxFps', 'maxSize', 'format',
         'audioOff', 'audioPc', 'audioPhone', 'audioPcDesktop', 'audioPcMic', 'audioPcBoth',
-        'screenKeep', 'screenDefault', 'screenOff',
+        'phoneMicAlso', 'screenKeep', 'screenDefault', 'screenOff',
       ].forEach((id) => {
         const el = $(id);
         if (el) el.disabled = locked;
@@ -279,16 +389,19 @@
       const audio = getAudioSource();
       const isRecord = mode === 'record';
       const pcSelected = isPcAudio(audio);
+      const phoneSelected = audio === 'phone' || audio === 'phone-mic';
       if ($('audioOff')) $('audioOff').classList.toggle('active', audio === 'none');
       if ($('audioPc')) $('audioPc').classList.toggle('active', pcSelected);
-      if ($('audioPhone')) $('audioPhone').classList.toggle('active', audio === 'phone');
+      if ($('audioPhone')) $('audioPhone').classList.toggle('active', phoneSelected);
       if ($('audioPcDesktop')) $('audioPcDesktop').classList.toggle('active', audio === 'pc-desktop');
       if ($('audioPcMic')) $('audioPcMic').classList.toggle('active', audio === 'pc-mic');
       if ($('audioPcBoth')) $('audioPcBoth').classList.toggle('active', audio === 'pc-both');
       if ($('audioCard')) $('audioCard').style.display = isRecord ? 'block' : 'none';
       if ($('pcAudioBlock')) $('pcAudioBlock').style.display = (isRecord && pcSelected) ? 'grid' : 'none';
+      if ($('phoneMicField')) $('phoneMicField').style.display = (isRecord && phoneSelected) ? 'flex' : 'none';
+      if ($('phoneMicAlso')) $('phoneMicAlso').checked = audio === 'phone-mic';
       if ($('audioSource')) $('audioSource').value = audio;
-      if ($('useObsAudio')) $('useObsAudio').checked = pcSelected;
+      if ($('useObsAudio')) $('useObsAudio').checked = usesObsAudio(audio);
       if ($('audioHint')) $('audioHint').textContent = AUDIO_HINTS[audio];
       if ($('format')) $('format').style.display = isRecord ? 'block' : 'none';
       if ($('modeHint')) {
@@ -329,11 +442,13 @@
       if (next === 'pc') {
         const current = getAudioSource();
         audio = isPcAudio(current) ? current : 'pc-desktop';
+      } else if (next === 'phone') {
+        audio = $('phoneMicAlso')?.checked ? 'phone-mic' : 'phone';
       } else if (!isKnownAudioSource(next)) {
         audio = 'pc-desktop';
       }
       if ($('audioSource')) $('audioSource').value = audio;
-      if ($('useObsAudio')) $('useObsAudio').checked = isPcAudio(audio);
+      if ($('useObsAudio')) $('useObsAudio').checked = usesObsAudio(audio);
       syncObs();
     }
 
@@ -349,7 +464,7 @@
         maxSize: $('maxSize').value,
         format: $('format').value,
         audioSource,
-        useObsAudio: isPcAudio(audioSource),
+        useObsAudio: usesObsAudio(audioSource),
         stayAwake: screenBehavior === 'keep',
         turnScreenOff: screenBehavior === 'off',
       };
@@ -376,26 +491,84 @@
       syncScreen();
     }
 
+    function setFinalize(info = {}) {
+      isFinalizing = true;
+      active = true;
+      isPaused = false;
+      setControlsLocked(true);
+      $('status').classList.remove('on', 'paused');
+      $('status').classList.add('finalizing');
+      const phase = info.phase || 'stopping';
+      $('statusText').textContent = info.label
+        || (phase === 'syncing' ? 'SINCRONIZANDO ÁUDIO'
+          : phase === 'joining' ? 'JUNTANDO SEGMENTOS'
+            : 'ENCERRANDO');
+      $('btnStart').style.display = 'none';
+      if ($('btnPause')) {
+        $('btnPause').classList.toggle('show', mode === 'record');
+        $('btnPause').disabled = true;
+      }
+      $('btnStop').classList.add('show');
+      $('btnStop').disabled = true;
+      $('btnStop').textContent = phase === 'syncing'
+        ? 'Sincronizando…'
+        : phase === 'joining'
+          ? 'Juntando…'
+          : 'Encerrando…';
+      if (info.message) $('msg').textContent = info.message;
+    }
+
+    function applyStopResult(r = {}) {
+      isFinalizing = false;
+      setActive(false, r);
+      if (r.videoPath) {
+        const prefix = r.synced ? 'Salvo (sync): ' : r.mergeOk === false ? 'Salvo (sem sync): ' : 'Salvo: ';
+        $('msg').textContent = prefix + r.videoPath;
+      } else if (r.message) {
+        $('msg').textContent = r.message;
+      }
+      if (r.mergeOk === false) $('statusText').textContent = 'Guardado · sync falhou';
+      else if (r.synced) $('statusText').textContent = 'Pronto · sincronizado';
+    }
+
     function setActive(on, info = {}) {
       active = on;
-      setControlsLocked(on);
-      $('status').classList.toggle('on', on);
+      isPaused = !!(on && info.isPaused);
+      if (!on) isFinalizing = false;
+      setControlsLocked(on || isFinalizing);
+      $('status').classList.toggle('on', on && !isPaused && !isFinalizing);
+      $('status').classList.toggle('paused', on && isPaused);
+      $('status').classList.toggle('finalizing', !!isFinalizing);
       if (on) {
         if (mode === 'record') {
-          if (sessionAudioSource === 'pc-desktop') $('statusText').textContent = 'GRAVANDO · INTERNO';
-          else if (sessionAudioSource === 'pc-mic') $('statusText').textContent = 'GRAVANDO · MIC';
-          else if (sessionAudioSource === 'pc-both') $('statusText').textContent = 'GRAVANDO · AMBOS';
-          else if (sessionAudioSource === 'phone') $('statusText').textContent = 'GRAVANDO · CELULAR';
-          else $('statusText').textContent = 'GRAVANDO';
+          let label = 'GRAVANDO';
+          if (isPaused) label = 'PAUSADO';
+          else if (sessionAudioSource === 'pc-desktop') label = 'GRAVANDO · INTERNO';
+          else if (sessionAudioSource === 'pc-mic') label = 'GRAVANDO · MIC';
+          else if (sessionAudioSource === 'pc-both') label = 'GRAVANDO · AMBOS';
+          else if (sessionAudioSource === 'phone-mic') label = 'GRAVANDO · CEL+MIC';
+          else if (sessionAudioSource === 'phone') label = 'GRAVANDO · CELULAR';
+          $('statusText').textContent = label;
+          if (isPaused) pauseTimerTicker(info.elapsedMs != null ? info.elapsedMs : getDisplayElapsedMs());
+          else startTimerTicker(info.elapsedMs || 0, true);
         } else {
           $('statusText').textContent = 'CAPTURANDO';
+          stopTimerTicker();
         }
       } else {
         sessionHadAudio = false;
         sessionAudioSource = 'none';
+        isPaused = false;
+        stopTimerTicker();
         $('statusText').textContent = 'Pronto';
       }
       $('btnStart').style.display = on ? 'none' : 'block';
+      const showPause = on && mode === 'record';
+      if ($('btnPause')) {
+        $('btnPause').classList.toggle('show', showPause);
+        $('btnPause').textContent = isPaused ? 'Retomar' : 'Pausar';
+        $('btnPause').disabled = false;
+      }
       $('btnStop').classList.toggle('show', on);
       $('btnStart').disabled = false;
       $('btnStop').disabled = false;
@@ -461,6 +634,15 @@
     if ($('audioPcDesktop')) $('audioPcDesktop').onclick = () => setAudio('pc-desktop');
     if ($('audioPcMic')) $('audioPcMic').onclick = () => setAudio('pc-mic');
     if ($('audioPcBoth')) $('audioPcBoth').onclick = () => setAudio('pc-both');
+    if ($('phoneMicAlso')) {
+      $('phoneMicAlso').onchange = () => {
+        if (active) return;
+        const current = getAudioSource();
+        if (current === 'phone' || current === 'phone-mic') {
+          setAudio($('phoneMicAlso').checked ? 'phone-mic' : 'phone');
+        }
+      };
+    }
 
     $('cUsb').onclick = async () => {
       if (active) return;
@@ -528,13 +710,14 @@
             || s.settings.audioSource === 'pc-mic'
             || s.settings.audioSource === 'pc-both'
             || s.settings.audioSource === 'phone'
+            || s.settings.audioSource === 'phone-mic'
           )
             ? s.settings.audioSource
             : (s.settings.audioSource === 'pc'
               ? 'pc-desktop'
               : (s.settings.useObsAudio === false ? 'none' : 'pc-desktop'));
           if ($('audioSource')) $('audioSource').value = audio;
-          $('useObsAudio').checked = isPcAudio(audio);
+          $('useObsAudio').checked = usesObsAudio(audio);
           if (s.settings.turnScreenOff) screenBehavior = 'off';
           else if (s.settings.stayAwake !== false) screenBehavior = 'keep';
           else screenBehavior = 'default';
@@ -549,6 +732,7 @@
             || s.audioSource === 'pc-mic'
             || s.audioSource === 'pc-both'
             || s.audioSource === 'phone'
+            || s.audioSource === 'phone-mic'
           ) {
             sessionAudioSource = s.audioSource;
           } else if (s.audioSource === 'pc') {
@@ -556,13 +740,27 @@
           } else {
             sessionAudioSource = s.useObsAudio ? 'pc-desktop' : 'none';
           }
-          sessionHadAudio = isPcAudio(sessionAudioSource);
+          sessionHadAudio = usesObsAudio(sessionAudioSource);
           if (s.mode) mode = s.mode;
+          setActive(true, {
+            videoPath: s.videoPath,
+            message: 'Em execução no PC',
+            isPaused: !!s.isPaused,
+            elapsedMs: s.elapsedMs || 0,
+          });
+        } else if (s.isFinalizing) {
+          if (s.mode) mode = s.mode;
+          sessionAudioSource = s.audioSource || sessionAudioSource;
+          setFinalize({
+            phase: s.finalizePhase || 'stopping',
+            message: 'A finalizar no PC…',
+          });
+        } else {
+          setActive(false, {
+            videoPath: s.videoPath,
+            message: 'Conectado ao PC',
+          });
         }
-        setActive(!!s.isRecording, {
-          videoPath: s.videoPath,
-          message: s.isRecording ? 'Em execução no PC' : 'Conectado ao PC',
-        });
       } catch (e) {
         $('err').textContent = 'Sem conexão com o PC. Verifique o Wi‑Fi.';
         $('statusText').textContent = 'Offline';
@@ -575,7 +773,7 @@
       $('btnStart').textContent = 'Iniciando…';
       const payload = settings();
       sessionAudioSource = payload.mode === 'record' ? payload.audioSource : 'none';
-      sessionHadAudio = isPcAudio(sessionAudioSource);
+      sessionHadAudio = usesObsAudio(sessionAudioSource);
       try {
         await api('/api/settings', 'POST', payload);
         const r = await api('/api/start', 'POST', payload);
@@ -596,19 +794,57 @@
       }
     };
 
+    if ($('btnPause')) {
+      $('btnPause').onclick = async () => {
+        if (!active || mode !== 'record') return;
+        $('btnPause').disabled = true;
+        try {
+          if (isPaused) {
+            $('btnPause').textContent = 'Retomando…';
+            const r = await api('/api/resume', 'POST', {});
+            if (r.success) setActive(true, { ...r, isPaused: false });
+            else $('err').textContent = r.message || 'Falha ao retomar';
+          } else {
+            $('btnPause').textContent = 'Pausando…';
+            const r = await api('/api/pause', 'POST', {});
+            if (r.success) setActive(true, { ...r, isPaused: true });
+            else $('err').textContent = r.message || 'Falha ao pausar';
+          }
+        } catch (e) {
+          $('err').textContent = e.message;
+        }
+        $('btnPause').disabled = false;
+        $('btnPause').textContent = isPaused ? 'Retomar' : 'Pausar';
+      };
+    }
+
     $('btnStop').onclick = async () => {
       $('btnStop').disabled = true;
-      $('btnStop').textContent = isPcAudio(sessionAudioSource) ? 'Sincronizando…' : 'Parando…';
-      if (isPcAudio(sessionAudioSource)) $('statusText').textContent = 'SINCRONIZANDO';
+      if ($('btnPause')) $('btnPause').disabled = true;
+      setFinalize({
+        phase: 'stopping',
+        message: usesObsAudio(sessionAudioSource)
+          ? 'A encerrar — o áudio será sincronizado a seguir…'
+          : 'A encerrar e a guardar…',
+      });
       try {
         const r = await api('/api/stop', 'POST', {});
-        setActive(false, r);
-        setMode(mode);
+        if (r.success) applyStopResult(r);
+        else {
+          $('err').textContent = r.message || 'Falha ao encerrar';
+          isFinalizing = false;
+          setActive(false);
+          setMode(mode);
+        }
       } catch (e) {
         $('err').textContent = e.message;
+        isFinalizing = false;
+        setActive(false);
+        setMode(mode);
       }
-      $('btnStop').textContent = 'Parar';
+      $('btnStop').textContent = 'Encerrar';
       $('btnStop').disabled = false;
+      if ($('btnPause')) $('btnPause').disabled = false;
     };
 
     setMode('record');

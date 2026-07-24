@@ -24,14 +24,26 @@ let mainWindow;
 let splashWindow = null;
 let scrcpyProcess = null;
 let isRecording = false;
+let isPaused = false;
+let isFinalizing = false;
+let finalizePhase = null; // 'stopping' | 'joining' | 'syncing' | null
 let stoppingIntentionally = false;
+let pausingIntentionally = false;
 let obsStartTime = null;
 let scrcpyStartTime = null;
 let sessionMode = 'capture'; // 'capture' | 'record'
-let sessionAudioSource = 'pc'; // 'none' | 'pc' | 'phone'
+let sessionAudioSource = 'pc'; // 'none' | 'pc-*' | 'phone' | 'phone-mic'
 let sessionUseObs = true;
 let sessionObsLaunchedByApp = false;
 let sessionObsPid = null;
+let sessionSegments = []; // caminhos de segmentos scrcpy concluídos (legado / fallback)
+let sessionBasePath = null; // arquivo final (sem -partNNN)
+let sessionElapsedMs = 0;
+let sessionRunningSince = null;
+/** Pausas no eixo do vídeo (scrcpy continua; OBS PauseRecord remove áudio nestes intervalos). */
+let sessionPauseGaps = []; // { startSec, durationSec }
+let pauseBeganAt = null;
+let pauseBeganVideoSec = null;
 let remoteInfo = { urls: [], primaryUrl: null, port: 8787 };
 let pathCache = null;
 const whichCache = new Map();
@@ -333,7 +345,8 @@ function syncObsPasswordFromConfig() {
   if (typeof current.server_port === 'number') {
     config.obsPort = current.server_port;
   }
-  if (current.auth_required && current.server_password) {
+  // OBS pode ter senha mesmo com auth_required=false no JSON — usar sempre se existir.
+  if (current.server_password != null && String(current.server_password).length > 0) {
     config.obsPassword = String(current.server_password);
   } else if (!config.obsPassword) {
     config.obsPassword = '';
@@ -375,16 +388,33 @@ function ensureObsWebsocketConfig() {
 }
 
 async function tryConnectObs() {
-  try {
-    await obs.connect(`ws://${config.obsHost}:${config.obsPort}`, config.obsPassword || undefined);
-    return true;
-  } catch (_) {
+  syncObsPasswordFromConfig();
+  const host = config.obsHost || 'localhost';
+  const port = config.obsPort || 4455;
+  const password = config.obsPassword || '';
+
+  const attempts = password
+    ? [password, undefined]
+    : [undefined, password];
+
+  for (const pwd of attempts) {
     try {
+      try { await obs.disconnect(); } catch (_) { /* ignore */ }
+      await obs.connect(`ws://${host}:${port}`, pwd || undefined);
       await obs.call('GetVersion');
+      if (pwd) config.obsPassword = pwd;
       return true;
     } catch (_) {
-      return false;
+      // tenta próxima combinação
     }
+  }
+
+  // Já conectado noutro sítio?
+  try {
+    await obs.call('GetVersion');
+    return true;
+  } catch (_) {
+    return false;
   }
 }
 
@@ -537,8 +567,8 @@ const config = {
   maxFps: '30',
   format: 'mkv',
   maxSize: '0',
-  audioSource: 'pc-desktop', // 'none' | 'pc-desktop' | 'pc-mic' | 'pc-both' | 'phone'
-  useObsAudio: true, // legado: true quando audioSource começa com 'pc'
+  audioSource: 'pc-desktop', // 'none' | 'pc-desktop' | 'pc-mic' | 'pc-both' | 'phone' | 'phone-mic'
+  useObsAudio: true, // legado: true quando usa OBS (pc-* ou phone-mic)
   stayAwake: true,
   turnScreenOff: false,
 };
@@ -549,6 +579,35 @@ function buildRecordPath(dir, format = config.format) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const ext = format === 'mp4' ? 'mp4' : 'mkv';
   return path.join(dir, `screenvid-${stamp}.${ext}`);
+}
+
+/** Parte N de uma sessão: screenvid-….mkv → screenvid-…-part001.mkv */
+function buildSegmentPath(basePath, partIndex) {
+  const ext = path.extname(basePath);
+  const stem = basePath.slice(0, -ext.length);
+  return `${stem}-part${String(partIndex).padStart(3, '0')}${ext}`;
+}
+
+function getElapsedMs() {
+  let ms = sessionElapsedMs;
+  if (isRecording && !isPaused && sessionRunningSince) {
+    ms += Date.now() - sessionRunningSince;
+  }
+  return ms;
+}
+
+function resetSessionTiming() {
+  sessionElapsedMs = 0;
+  sessionRunningSince = null;
+}
+
+function markSessionRunning() {
+  sessionRunningSince = Date.now();
+}
+
+function markSessionPausedTiming() {
+  sessionElapsedMs = getElapsedMs();
+  sessionRunningSince = null;
 }
 
 const APP_ICON = path.join(__dirname, 'public', 'icon.png');
@@ -634,7 +693,14 @@ function createWindow() {
 
 function normalizeAudioSource(settings = {}, fallback = config.audioSource || 'pc-desktop') {
   const raw = settings.audioSource != null ? String(settings.audioSource) : '';
-  if (raw === 'none' || raw === 'pc-desktop' || raw === 'pc-mic' || raw === 'pc-both' || raw === 'phone') {
+  if (
+    raw === 'none'
+    || raw === 'pc-desktop'
+    || raw === 'pc-mic'
+    || raw === 'pc-both'
+    || raw === 'phone'
+    || raw === 'phone-mic'
+  ) {
     return raw;
   }
   if (raw === 'pc') return 'pc-desktop'; // legado
@@ -648,6 +714,7 @@ function normalizeAudioSource(settings = {}, fallback = config.audioSource || 'p
     || fallback === 'pc-mic'
     || fallback === 'pc-both'
     || fallback === 'phone'
+    || fallback === 'phone-mic'
   ) {
     return fallback;
   }
@@ -658,8 +725,22 @@ function isPcAudioSource(audioSource) {
   return audioSource === 'pc-desktop' || audioSource === 'pc-mic' || audioSource === 'pc-both';
 }
 
+function usesPhoneAudio(audioSource) {
+  return audioSource === 'phone' || audioSource === 'phone-mic';
+}
+
+function usesObsAudio(audioSource) {
+  return isPcAudioSource(audioSource) || audioSource === 'phone-mic';
+}
+
+/** Fonte passada ao roteamento OBS (phone-mic = só microfone). */
+function obsRoutingSource(audioSource) {
+  return audioSource === 'phone-mic' ? 'pc-mic' : audioSource;
+}
+
 /**
  * Roteia áudio no OBS: interno, microfone ou ambos.
+ * Aceita nomes PT/EN e fontes especiais + da cena.
  */
 async function applyObsAudioRouting(audioSource) {
   const wantDesktop = audioSource === 'pc-desktop' || audioSource === 'pc-both';
@@ -667,13 +748,14 @@ async function applyObsAudioRouting(audioSource) {
 
   let desktopNames = [];
   let micNames = [];
+  const allInputs = [];
 
   try {
     const special = await obs.call('GetSpecialInputs');
     desktopNames = [special.desktop1, special.desktop2].filter(Boolean);
     micNames = [special.mic1, special.mic2, special.mic3, special.mic4].filter(Boolean);
   } catch (_) {
-    // segue para fallback por tipo
+    // segue para fallback por tipo / nome
   }
 
   try {
@@ -683,10 +765,19 @@ async function applyObsAudioRouting(audioSource) {
       const kind = String(input.inputKind || '');
       const name = input.inputName;
       if (!name) continue;
+      allInputs.push({ name, kind });
       if (/wasapi_output_capture|pulse_output_capture|coreaudio_output_capture/i.test(kind)) {
         if (!desktopNames.includes(name)) desktopNames.push(name);
       }
       if (/wasapi_input_capture|pulse_input_capture|coreaudio_input_capture|alsa_input/i.test(kind)) {
+        if (!micNames.includes(name)) micNames.push(name);
+      }
+      // Fallback por nome (PT/EN) quando o kind não veio
+      if (/desktop|área de trabalho|area de trabalho|áudio do desktop|audio do desktop|output/i.test(name)
+        && !/mic|aux|entrada/i.test(name)) {
+        if (!desktopNames.includes(name)) desktopNames.push(name);
+      }
+      if (/^mic|mic\/aux|microfone|entrada de áudio|entrada de audio|aux audio/i.test(name)) {
         if (!micNames.includes(name)) micNames.push(name);
       }
     }
@@ -698,8 +789,9 @@ async function applyObsAudioRouting(audioSource) {
     return {
       success: false,
       message:
-        'OBS sem áudio interno (Desktop Audio).\n\n' +
-        'No OBS: adicione “Áudio da Área de Trabalho” / Desktop Audio na cena.',
+        'OBS sem áudio interno (Desktop Audio / Áudio do desktop).\n\n' +
+        'No OBS: Settings → Audio → Desktop Audio = Enabled,\n' +
+        'ou adicione “Áudio da Área de Trabalho” na cena.',
     };
   }
   if (wantMic && micNames.length === 0) {
@@ -707,26 +799,238 @@ async function applyObsAudioRouting(audioSource) {
       success: false,
       message:
         'OBS sem microfone (Mic/Aux).\n\n' +
-        'No OBS: adicione uma fonte de Microfone / Mic/Aux na cena.',
+        'No OBS: Settings → Audio → Mic/Aux = Enabled,\n' +
+        'ou adicione uma fonte de Microfone na cena.',
     };
   }
 
-  for (const name of desktopNames) {
+  async function setMuteSafe(name, muted) {
     try {
-      await obs.call('SetInputMute', { inputName: name, inputMuted: !wantDesktop });
+      await obs.call('SetInputMute', { inputName: name, inputMuted: muted });
     } catch (_) {
-      // ignore individual failures
+      try {
+        await obs.call('ToggleInputMute', { inputName: name });
+        const st = await obs.call('GetInputMute', { inputName: name });
+        if (!!st?.inputMuted !== !!muted) {
+          await obs.call('ToggleInputMute', { inputName: name });
+        }
+      } catch (__) {
+        // ignore
+      }
     }
   }
-  for (const name of micNames) {
+
+  async function ensureAudible(name) {
     try {
-      await obs.call('SetInputMute', { inputName: name, inputMuted: !wantMic });
+      await obs.call('SetInputVolume', {
+        inputName: name,
+        inputVolumeMul: 1.0,
+      });
+    } catch (_) {
+      // ignore
+    }
+    try {
+      // Garante que a fonte está ativa
+      const settings = await obs.call('GetInputSettings', { inputName: name });
+      if (settings && settings.inputSettings && settings.inputSettings.enabled === false) {
+        await obs.call('SetInputSettings', {
+          inputName: name,
+          inputSettings: { ...settings.inputSettings, enabled: true },
+        });
+      }
     } catch (_) {
       // ignore
     }
   }
 
-  return { success: true, desktopNames, micNames };
+  for (const name of desktopNames) {
+    await setMuteSafe(name, !wantDesktop);
+    if (wantDesktop) await ensureAudible(name);
+  }
+  for (const name of micNames) {
+    await setMuteSafe(name, !wantMic);
+    if (wantMic) await ensureAudible(name);
+  }
+
+  return {
+    success: true,
+    desktopNames,
+    micNames,
+    wantDesktop,
+    wantMic,
+  };
+}
+
+async function getObsRecordDirectory() {
+  try {
+    const r = await obs.call('GetRecordDirectory');
+    if (r?.recordDirectory) return String(r.recordDirectory);
+  } catch (_) {
+    // ignore
+  }
+  const home = process.env.USERPROFILE || process.env.HOME || '';
+  const candidates = [
+    path.join(home, 'Downloads', 'obsrecord'),
+    path.join(home, 'Downloads', 'obs'),
+    path.join(home, 'Videos'),
+    config.recordDir,
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    if (dir && fs.existsSync(dir)) return dir;
+  }
+  return candidates[0] || null;
+}
+
+function listMediaFiles(dir) {
+  if (!dir || !fs.existsSync(dir)) return [];
+  try {
+    return fs.readdirSync(dir)
+      .filter((n) => /\.(mkv|mp4|m4a|flac|wav|mov)$/i.test(n))
+      .map((n) => {
+        const full = path.join(dir, n);
+        let st;
+        try { st = fs.statSync(full); } catch (_) { return null; }
+        return { path: full, mtimeMs: st.mtimeMs, size: st.size };
+      })
+      .filter(Boolean)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch (_) {
+    return [];
+  }
+}
+
+async function probeHasAudioStream(mediaPath) {
+  return new Promise((resolve) => {
+    const ffprobe = resolveFfprobePath();
+    const args = [
+      '-v', 'error',
+      '-select_streams', 'a:0',
+      '-show_entries', 'stream=codec_type',
+      '-of', 'csv=p=0',
+      mediaPath,
+    ];
+    const proc = spawn(ffprobe, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    proc.stdout.on('data', (d) => { out += d.toString(); });
+    proc.on('error', () => resolve(false));
+    proc.on('close', () => resolve(/audio/i.test(out)));
+  });
+}
+
+/**
+ * Inicia gravação OBS só para capturar áudio (Desktop / Mic).
+ */
+async function startObsAudioCapture() {
+  try {
+    const status = await obs.call('GetRecordStatus');
+    if (status?.outputActive) {
+      try { await obs.call('StopRecord'); } catch (_) { /* ignore */ }
+      await sleep(800);
+    }
+  } catch (_) {
+    // ignore
+  }
+
+  await obs.call('StartRecord');
+  obsStartTime = Date.now();
+
+  // Confirma que ficou a gravar
+  for (let i = 0; i < 10; i += 1) {
+    await sleep(200);
+    try {
+      const st = await obs.call('GetRecordStatus');
+      if (st?.outputActive) {
+        return { success: true };
+      }
+    } catch (_) {
+      // ignore
+    }
+  }
+  return {
+    success: false,
+    message:
+      'OBS não entrou em gravação.\n\n' +
+      'No OBS: confira Settings → Output → Recording (pasta e encoder),\n' +
+      'e que há Desktop Audio / Mic ativos.',
+  };
+}
+
+/**
+ * Para a gravação OBS e devolve um ficheiro com faixa de áudio válida.
+ */
+async function stopObsAudioCapture() {
+  let outputPath = null;
+  const startedBefore = obsStartTime || (Date.now() - 120000);
+
+  try {
+    // Se estava em pausa, retoma antes de parar (senão o ficheiro pode ficar inválido).
+    try {
+      const st = await obs.call('GetRecordStatus');
+      if (st?.outputPaused) {
+        await obs.call('ResumeRecord');
+        await sleep(200);
+      }
+    } catch (_) {
+      // ignore
+    }
+
+    const stopResp = await obs.call('StopRecord');
+    outputPath = stopResp?.outputPath || null;
+  } catch (e) {
+    console.warn('StopRecord OBS:', e.message);
+  }
+
+  if (outputPath) {
+    await waitForFileStable(outputPath, { timeoutMs: 15000, idleMs: 500 });
+  }
+
+  const dir = await getObsRecordDirectory();
+  const candidates = [];
+  if (outputPath) candidates.push(outputPath);
+  for (const f of listMediaFiles(dir)) {
+    if (f.mtimeMs >= startedBefore - 2000 && f.size > 1024) {
+      candidates.push(f.path);
+    }
+  }
+  // Pastas extra do perfil local
+  const home = process.env.USERPROFILE || '';
+  for (const extra of [
+    path.join(home, 'Downloads', 'obsrecord'),
+    path.join(home, 'Downloads', 'obs'),
+  ]) {
+    for (const f of listMediaFiles(extra)) {
+      if (f.mtimeMs >= startedBefore - 2000 && f.size > 1024) {
+        candidates.push(f.path);
+      }
+    }
+  }
+
+  const unique = [...new Set(candidates.filter(Boolean))];
+  for (const cand of unique) {
+    if (!fs.existsSync(cand)) continue;
+    await waitForFileStable(cand, { timeoutMs: 8000, idleMs: 400 });
+    if (await probeHasAudioStream(cand)) {
+      return { success: true, path: cand };
+    }
+  }
+
+  // Último recurso: ficheiro mais recente na pasta do OBS, mesmo sem probe ok
+  const newest = listMediaFiles(dir)[0];
+  if (newest && newest.mtimeMs >= startedBefore - 5000) {
+    return {
+      success: true,
+      path: newest.path,
+      warning: 'Ficheiro OBS sem faixa de áudio detectável — confira Desktop/Mic no OBS.',
+    };
+  }
+
+  return {
+    success: false,
+    path: null,
+    message:
+      'Não foi possível obter o ficheiro de áudio do OBS.\n\n' +
+      'Verifique Settings → Output → Recording path e se Desktop Audio / Mic estão ativos.',
+  };
 }
 
 function getSettingsSnapshot() {
@@ -740,7 +1044,7 @@ function getSettingsSnapshot() {
     format: config.format,
     maxSize: config.maxSize,
     audioSource,
-    useObsAudio: isPcAudioSource(audioSource),
+    useObsAudio: usesObsAudio(audioSource),
     stayAwake: config.stayAwake,
     turnScreenOff: config.turnScreenOff,
   };
@@ -784,7 +1088,7 @@ function applySettings(settings = {}, { persist = true } = {}) {
     format: settings.format ?? config.format,
     maxSize: String(settings.maxSize ?? config.maxSize),
     audioSource,
-    useObsAudio: isPcAudioSource(audioSource),
+    useObsAudio: usesObsAudio(audioSource),
     stayAwake: settings.stayAwake ?? config.stayAwake,
     turnScreenOff: settings.turnScreenOff ?? config.turnScreenOff,
   });
@@ -1172,14 +1476,53 @@ async function activateConnection(connection, wifiAddress = '') {
 function getStatusPayload() {
   return {
     isRecording,
+    isPaused,
+    isFinalizing,
+    finalizePhase,
+    elapsedMs: getElapsedMs(),
     mode: sessionMode,
-    audioSource: isRecording ? sessionAudioSource : config.audioSource,
-    useObsAudio: isRecording ? sessionUseObs : isPcAudioSource(config.audioSource),
-    videoPath: config.recordVideoPath,
+    audioSource: isRecording || isFinalizing ? sessionAudioSource : config.audioSource,
+    useObsAudio: isRecording || isFinalizing ? sessionUseObs : usesObsAudio(config.audioSource),
+    videoPath: config.recordVideoPath || sessionBasePath,
     recordDir: config.recordDir,
     settings: getSettingsSnapshot(),
     remote: remoteInfo,
   };
+}
+
+const FINALIZE_PHASE_LABEL = {
+  stopping: 'ENCERRANDO',
+  joining: 'JUNTANDO SEGMENTOS',
+  syncing: 'SINCRONIZANDO (COMPLETO)',
+};
+
+function formatSyncClock(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  const r = Math.floor(s % 60);
+  const ms = Math.floor((s % 1) * 10);
+  return `${m}:${String(r).padStart(2, '0')}.${ms}`;
+}
+
+function emitFinalizePhase(phase, detail = {}) {
+  finalizePhase = phase;
+  const payload = {
+    phase,
+    label: FINALIZE_PHASE_LABEL[phase] || String(phase || '').toUpperCase(),
+    message: detail.message || '',
+    needsAudioSync: !!detail.needsAudioSync,
+    segmentCount: detail.segmentCount || 0,
+    videoDur: detail.videoDur != null ? detail.videoDur : null,
+    audioDur: detail.audioDur != null ? detail.audioDur : null,
+    finalDur: detail.finalDur != null ? detail.finalDur : null,
+  };
+  mainWindow?.webContents.send('recording-finalize', payload);
+  return payload;
+}
+
+function clearFinalizeState() {
+  isFinalizing = false;
+  finalizePhase = null;
 }
 
 app.whenReady().then(async () => {
@@ -1232,6 +1575,8 @@ app.whenReady().then(async () => {
         },
         'Falha ao iniciar sessão'
       ),
+      pause: () => safeIpc(() => pauseSession(), 'Falha ao pausar'),
+      resume: () => safeIpc(() => resumeSession(), 'Falha ao retomar'),
       stop: () => stopEverything(),
     });
     // não guardar o objeto server (não é serializável no IPC)
@@ -1282,8 +1627,255 @@ ipcMain.handle('start-recording', async (_event, options = {}) => {
   }, 'Falha ao iniciar sessão');
 });
 
+ipcMain.handle('pause-recording', async () => {
+  return safeIpc(() => pauseSession(), 'Falha ao pausar');
+});
+
+ipcMain.handle('resume-recording', async () => {
+  return safeIpc(() => resumeSession(), 'Falha ao retomar');
+});
+
+function sessionPayload(extra = {}) {
+  return {
+    mode: sessionMode,
+    audioSource: sessionAudioSource,
+    useObsAudio: sessionUseObs,
+    videoPath: config.recordVideoPath || sessionBasePath,
+    isPaused,
+    elapsedMs: getElapsedMs(),
+    ...extra,
+  };
+}
+
+function buildScrcpyArgs(serial, recordPath) {
+  const scrcpyArgs = ['-s', serial];
+
+  if (usesPhoneAudio(sessionAudioSource)) {
+    scrcpyArgs.push('--audio-source=output');
+  } else {
+    scrcpyArgs.push('--no-audio');
+  }
+
+  if (config.stayAwake) scrcpyArgs.push('--stay-awake');
+  if (config.turnScreenOff) scrcpyArgs.push('--turn-screen-off');
+  if (config.maxFps && config.maxFps !== '0') {
+    scrcpyArgs.push('--max-fps', config.maxFps);
+  }
+  if (config.maxSize && config.maxSize !== '0') {
+    scrcpyArgs.push('--max-size', config.maxSize);
+  }
+  scrcpyArgs.push('--video-bit-rate', config.bitrate);
+  scrcpyArgs.push('--window-title', 'ClevenRec');
+
+  if (recordPath) {
+    scrcpyArgs.push('--record', recordPath);
+  }
+
+  return scrcpyArgs;
+}
+
+function attachScrcpyHandlers(proc) {
+  let scrcpyErrorOutput = '';
+  const SCRCPY_LOG_CAP = 8000;
+
+  const onScrcpyLog = (d) => {
+    const text = d.toString();
+    scrcpyErrorOutput += text;
+    if (scrcpyErrorOutput.length > SCRCPY_LOG_CAP) {
+      scrcpyErrorOutput = scrcpyErrorOutput.slice(-SCRCPY_LOG_CAP);
+    }
+    if (
+      text.includes('Recording started')
+      || text.includes('Texture:')
+      || text.includes('INFO: Renderer:')
+    ) {
+      scrcpyStartTime = Date.now();
+      if (scrcpyProcess === proc) {
+        scrcpyProcess._clevenRecordingReady = true;
+      }
+    }
+  };
+
+  proc.stdout.on('data', onScrcpyLog);
+  proc.stderr.on('data', onScrcpyLog);
+
+  proc.on('error', (err) => {
+    mainWindow?.webContents.send('recording-error', `Scrcpy não encontrado: ${err.message}`);
+  });
+
+  proc.on('close', (code) => {
+    if (pausingIntentionally) {
+      return;
+    }
+    if (isRecording && !stoppingIntentionally && code !== 0) {
+      const errorLines = scrcpyErrorOutput
+        .split('\n')
+        .filter((l) => /ERROR/i.test(l))
+        .join('\n');
+      mainWindow?.webContents.send(
+        'recording-error',
+        `Scrcpy falhou (código ${code}):\n${errorLines || scrcpyErrorOutput.trim().slice(-300) || 'erro desconhecido'}`
+      );
+      stopEverything();
+    } else if (isRecording && !stoppingIntentionally && !isPaused && code === 0 && sessionMode === 'capture') {
+      stopEverything();
+    }
+  });
+}
+
+/** Espera o scrcpy começar a gravar de verdade (evita OBS a correr sozinho ~8s). */
+function waitForScrcpyRecordingReady({ timeoutMs = 20000 } = {}) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const tick = () => {
+      if (!scrcpyProcess || scrcpyProcess.exitCode != null) {
+        return resolve({ success: false, message: 'Scrcpy terminou antes de gravar.' });
+      }
+      if (scrcpyProcess._clevenRecordingReady) {
+        return resolve({ success: true });
+      }
+      // Ficheiro de gravação a crescer = muxer ativo
+      if (config.recordVideoPath && fs.existsSync(config.recordVideoPath)) {
+        try {
+          const sz = fs.statSync(config.recordVideoPath).size;
+          if (sz > 8 * 1024) {
+            scrcpyStartTime = Date.now();
+            scrcpyProcess._clevenRecordingReady = true;
+            return resolve({ success: true });
+          }
+        } catch (_) {
+          // ignore
+        }
+      }
+      if (Date.now() - started >= timeoutMs) {
+        // Segue mesmo assim — melhor do que falhar; OBS ainda alinha pelo offset.
+        scrcpyStartTime = scrcpyStartTime || Date.now();
+        return resolve({ success: true, delayed: true });
+      }
+      setTimeout(tick, 150);
+    };
+    tick();
+  });
+}
+
+async function killScrcpyProcess() {
+  if (!scrcpyProcess) return;
+  const proc = scrcpyProcess;
+  scrcpyProcess = null;
+  const pid = proc.pid;
+
+  // Encerramento gracioso: no Windows, taskkill /F corta o MKV a meio
+  // (duração “fantasma” / ficheiro mais curto que a gravação real).
+  try {
+    if (process.platform === 'win32') {
+      await new Promise((resolve) => {
+        exec(
+          `powershell -NoProfile -Command "$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if($p){$p.CloseMainWindow()|Out-Null}"`,
+          { windowsHide: true },
+          () => resolve()
+        );
+      });
+      // Também tenta SIGINT/break via taskkill sem /F (WM_CLOSE)
+      try { exec(`taskkill /PID ${pid}`); } catch (_) { /* ignore */ }
+    } else {
+      try { proc.kill('SIGINT'); } catch (_) { /* ignore */ }
+    }
+  } catch (_) {
+    // ignore
+  }
+
+  await waitForClose(proc, 15000);
+
+  if (proc.exitCode === null) {
+    try {
+      if (process.platform === 'win32') {
+        exec(`taskkill /PID ${pid} /T /F`);
+      } else {
+        proc.kill('SIGKILL');
+      }
+    } catch (_) {
+      // ignore
+    }
+    await waitForClose(proc, 5000);
+  }
+}
+
+/** Espera o ficheiro scrcpy deixar de crescer (flush do muxer). */
+async function waitForFileStable(filePath, { timeoutMs = 12000, idleMs = 600 } = {}) {
+  if (!filePath || !fs.existsSync(filePath)) return;
+  const start = Date.now();
+  let lastSize = -1;
+  let lastChange = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    let size = 0;
+    try { size = fs.statSync(filePath).size; } catch (_) { return; }
+    if (size !== lastSize) {
+      lastSize = size;
+      lastChange = Date.now();
+    } else if (Date.now() - lastChange >= idleMs && size > 0) {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+/**
+ * Remuxa MKV/MP4 incompleto (após kill) para recuperar duração real dos packets.
+ * Devolve o path utilizável (remux ou original).
+ */
+async function remuxVideoIfNeeded(videoPath) {
+  if (!videoPath || !fs.existsSync(videoPath)) {
+    return { path: videoPath, repaired: false };
+  }
+  const dur = await probeDurationSec(videoPath);
+  if (dur && dur > 0.5) {
+    return { path: videoPath, repaired: false, duration: dur };
+  }
+
+  const ext = path.extname(videoPath) || '.mkv';
+  const repairedPath = videoPath.replace(/\.(mkv|mp4)$/i, `-fixed${ext}`);
+  const remux = await runFfmpeg([
+    '-y',
+    '-fflags', '+genpts+igndts',
+    '-i', videoPath,
+    '-c', 'copy',
+    '-avoid_negative_ts', 'make_zero',
+    repairedPath,
+  ]);
+  if (!remux.success || !fs.existsSync(repairedPath)) {
+    return { path: videoPath, repaired: false, duration: dur };
+  }
+  const dur2 = await probeDurationSec(repairedPath);
+  if (dur2 && dur2 > (dur || 0)) {
+    try { fs.unlinkSync(videoPath); } catch (_) { /* keep both if busy */ }
+    try { fs.renameSync(repairedPath, videoPath); } catch (_) {
+      return { path: repairedPath, repaired: true, duration: dur2 };
+    }
+    return { path: videoPath, repaired: true, duration: dur2 };
+  }
+  try { fs.unlinkSync(repairedPath); } catch (_) { /* ignore */ }
+  return { path: videoPath, repaired: false, duration: dur2 || dur };
+}
+
+function spawnScrcpyForSession(recordPath) {
+  const serial = config.activeSerial;
+  if (!serial) {
+    return { success: false, message: 'Nenhum dispositivo ADB ativo.' };
+  }
+
+  const scrcpyArgs = buildScrcpyArgs(serial, recordPath);
+  scrcpyStartTime = Date.now();
+  scrcpyProcess = spawn(config.scrcpyPath, scrcpyArgs, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: false,
+  });
+  attachScrcpyHandlers(scrcpyProcess);
+  return { success: true };
+}
+
 async function startSession(options = {}) {
   if (isRecording) return { success: false, message: 'Já está em execução!' };
+  if (isFinalizing) return { success: false, message: 'Aguarde: ainda a finalizar a gravação anterior…' };
 
   applySettings(options);
 
@@ -1291,15 +1883,24 @@ async function startSession(options = {}) {
   sessionAudioSource = sessionMode === 'record'
     ? normalizeAudioSource({}, config.audioSource)
     : 'none';
-  sessionUseObs = isPcAudioSource(sessionAudioSource);
+  sessionUseObs = usesObsAudio(sessionAudioSource);
+  sessionSegments = [];
+  sessionPauseGaps = [];
+  pauseBeganAt = null;
+  pauseBeganVideoSec = null;
+  sessionBasePath = null;
+  isPaused = false;
+  resetSessionTiming();
 
   try {
     stoppingIntentionally = false;
+    pausingIntentionally = false;
 
-    const bins = validateRuntimeBinaries({ needFfmpeg: sessionUseObs });
+    const bins = validateRuntimeBinaries({
+      needFfmpeg: sessionUseObs || sessionMode === 'record',
+    });
     if (!bins.success) return bins;
 
-    // Ativa depuração USB ou ADB Wi‑Fi conforme o toggle
     const activated = await activateConnection(config.connection, config.wifiAddress);
     if (!activated.success) {
       return activated;
@@ -1337,9 +1938,9 @@ async function startSession(options = {}) {
 
     config.activeSerial = chosen.serial;
 
-    // 2. OBS (áudio do PC: interno ou microfone)
     sessionObsLaunchedByApp = false;
     sessionObsPid = null;
+    let obsPrepared = false;
     if (sessionUseObs) {
       const obsReady = await ensureObsReady({ timeoutMs: 45000 });
       if (!obsReady.success) {
@@ -1356,105 +1957,72 @@ async function startSession(options = {}) {
         sessionObsPid = obsReady.pid || null;
       }
 
-      const routed = await applyObsAudioRouting(sessionAudioSource);
+      const routed = await applyObsAudioRouting(obsRoutingSource(sessionAudioSource));
       if (!routed.success) {
         await closeObsIfLaunchedByApp();
         return routed;
       }
+      obsPrepared = true;
+      // NÃO inicia StartRecord ainda — só depois do scrcpy estar a gravar.
+      obsStartTime = null;
+    } else {
+      obsStartTime = null;
+    }
 
+    if (sessionMode === 'record') {
+      sessionBasePath = buildRecordPath(config.recordDir, config.format);
+      config.recordVideoPath = sessionBasePath;
+    } else {
+      sessionBasePath = null;
+      config.recordVideoPath = null;
+    }
+
+    const spawned = spawnScrcpyForSession(config.recordVideoPath);
+    if (!spawned.success) {
+      await closeObsIfLaunchedByApp();
+      return spawned;
+    }
+
+    // Espera o vídeo scrcpy arrancar antes do OBS — senão o áudio fica ~8s mais longo.
+    if (sessionMode === 'record') {
+      mainWindow?.webContents.send('status-text', 'A aguardar vídeo scrcpy…');
+      const ready = await waitForScrcpyRecordingReady({ timeoutMs: 20000 });
+      if (!ready.success) {
+        await killScrcpyProcess();
+        await closeObsIfLaunchedByApp();
+        return ready;
+      }
+    }
+
+    if (obsPrepared) {
       try {
-        await obs.call('StartRecord');
+        mainWindow?.webContents.send('status-text', 'A iniciar áudio OBS…');
+        const started = await startObsAudioCapture();
+        if (!started.success) {
+          await killScrcpyProcess();
+          await closeObsIfLaunchedByApp();
+          return started;
+        }
+        // Alinha timestamps: OBS e scrcpy começam quase juntos.
+        if (!scrcpyStartTime) scrcpyStartTime = Date.now();
         obsStartTime = Date.now();
       } catch (e) {
+        await killScrcpyProcess();
         await closeObsIfLaunchedByApp();
         return {
           success: false,
           message:
             `Erro ao iniciar gravação no OBS: ${e.message}\n\n` +
-            'Confirme cena/fonte de áudio no OBS, ou use áudio do Celular.',
+            'Confirme WebSocket (Tools → WebSocket Server Settings),\n' +
+            'cena/fonte de áudio no OBS, ou use áudio do Celular.',
         };
       }
-    } else {
-      obsStartTime = null;
     }
-
-    // 3. Scrcpy — sempre -s <serial> (alinhado ao modo USB/Wi‑Fi escolhido)
-    const scrcpyArgs = ['-s', chosen.serial];
-
-    if (sessionAudioSource === 'phone') {
-      // Áudio interno do celular (playback) embutido no mesmo arquivo
-      scrcpyArgs.push('--audio-source=output');
-    } else {
-      scrcpyArgs.push('--no-audio');
-    }
-
-    if (config.stayAwake) scrcpyArgs.push('--stay-awake');
-    if (config.turnScreenOff) scrcpyArgs.push('--turn-screen-off');
-    if (config.maxFps && config.maxFps !== '0') {
-      scrcpyArgs.push('--max-fps', config.maxFps);
-    }
-    if (config.maxSize && config.maxSize !== '0') {
-      scrcpyArgs.push('--max-size', config.maxSize);
-    }
-    scrcpyArgs.push('--video-bit-rate', config.bitrate);
-    scrcpyArgs.push('--window-title', 'ClevenRec');
-
-    if (sessionMode === 'record') {
-      config.recordVideoPath = buildRecordPath(config.recordDir, config.format);
-      scrcpyArgs.push('--record', config.recordVideoPath);
-    } else {
-      config.recordVideoPath = null;
-    }
-
-    let scrcpyErrorOutput = '';
-    const SCRCPY_LOG_CAP = 8000;
-    scrcpyStartTime = Date.now();
-    scrcpyProcess = spawn(config.scrcpyPath, scrcpyArgs, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: false
-    });
-
-    const onScrcpyLog = (d) => {
-      const text = d.toString();
-      scrcpyErrorOutput += text;
-      if (scrcpyErrorOutput.length > SCRCPY_LOG_CAP) {
-        scrcpyErrorOutput = scrcpyErrorOutput.slice(-SCRCPY_LOG_CAP);
-      }
-      if (text.includes('Recording started') || text.includes('Texture:')) {
-        scrcpyStartTime = Date.now();
-      }
-    };
-
-    scrcpyProcess.stdout.on('data', onScrcpyLog);
-    scrcpyProcess.stderr.on('data', onScrcpyLog);
-
-    scrcpyProcess.on('error', (err) => {
-      mainWindow?.webContents.send('recording-error', `Scrcpy não encontrado: ${err.message}`);
-    });
-
-    scrcpyProcess.on('close', (code) => {
-      if (isRecording && !stoppingIntentionally && code !== 0) {
-        const errorLines = scrcpyErrorOutput
-          .split('\n')
-          .filter((l) => /ERROR/i.test(l))
-          .join('\n');
-        mainWindow?.webContents.send(
-          'recording-error',
-          `Scrcpy falhou (código ${code}):\n${errorLines || scrcpyErrorOutput.trim().slice(-300) || 'erro desconhecido'}`
-        );
-        stopEverything();
-      } else if (isRecording && !stoppingIntentionally && code === 0 && sessionMode === 'capture') {
-        stopEverything();
-      }
-    });
 
     isRecording = true;
-    const payload = {
-      mode: sessionMode,
-      audioSource: sessionAudioSource,
-      useObsAudio: sessionUseObs,
-      videoPath: config.recordVideoPath,
-    };
+    isPaused = false;
+    markSessionRunning();
+    const payload = sessionPayload();
     mainWindow?.webContents.send('recording-started', payload);
 
     const startMsg = sessionMode !== 'record'
@@ -1465,18 +2033,95 @@ async function startSession(options = {}) {
           ? 'Gravação iniciada (vídeo + microfone do PC)!'
           : sessionAudioSource === 'pc-both'
             ? 'Gravação iniciada (vídeo + áudio interno e microfone)!'
-            : sessionAudioSource === 'phone'
-              ? 'Gravação iniciada (vídeo + áudio do celular)!'
-              : 'Gravação iniciada (só vídeo)!';
+            : sessionAudioSource === 'phone-mic'
+              ? 'Gravação iniciada (vídeo + áudio do celular + microfone)!'
+              : sessionAudioSource === 'phone'
+                ? 'Gravação iniciada (vídeo + áudio do celular)!'
+                : 'Gravação iniciada (só vídeo)!';
 
     return {
       success: true,
       message: startMsg,
-      ...payload
+      ...payload,
     };
   } catch (error) {
     return { success: false, message: error.message };
   }
+}
+
+async function pauseSession() {
+  if (!isRecording) return { success: false, message: 'Nada em execução.' };
+  if (isPaused) return { success: false, message: 'Já está pausado.' };
+  if (sessionMode !== 'record') {
+    return { success: false, message: 'Pausa só está disponível no modo Gravar.' };
+  }
+
+  // Pausa sem cortar recursos: scrcpy/espelho continuam; só congela o cronómetro
+  // e pausa o OBS (quando há áudio PC / mic).
+  markSessionPausedTiming();
+  pauseBeganAt = Date.now();
+  pauseBeganVideoSec = scrcpyStartTime
+    ? Math.max(0, (pauseBeganAt - scrcpyStartTime) / 1000)
+    : Math.max(0, getElapsedMs() / 1000);
+
+  let obsNote = '';
+  if (sessionUseObs) {
+    try {
+      await obs.call('PauseRecord');
+    } catch (e) {
+      obsNote = ` (OBS: ${e.message})`;
+    }
+  }
+
+  isPaused = true;
+  const payload = sessionPayload();
+  mainWindow?.webContents.send('recording-paused', payload);
+  return {
+    success: true,
+    message: `Gravação pausada — espelho mantido.${obsNote}`,
+    ...payload,
+  };
+}
+
+async function resumeSession() {
+  if (!isRecording) return { success: false, message: 'Nada em execução.' };
+  if (!isPaused) return { success: false, message: 'Não está pausado.' };
+
+  if (pauseBeganAt != null) {
+    const durationSec = Math.max(0, (Date.now() - pauseBeganAt) / 1000);
+    if (durationSec >= 0.05) {
+      sessionPauseGaps.push({
+        startSec: pauseBeganVideoSec || 0,
+        durationSec,
+      });
+    }
+    pauseBeganAt = null;
+    pauseBeganVideoSec = null;
+  }
+
+  if (sessionUseObs) {
+    try {
+      await obs.call('ResumeRecord');
+    } catch (e) {
+      return {
+        success: false,
+        message: `Falha ao retomar OBS: ${e.message}`,
+      };
+    }
+  }
+
+  // Garante que o scrcpy ainda está vivo; se caiu, reabre no mesmo ficheiro-base.
+  if (!scrcpyProcess && sessionBasePath) {
+    config.recordVideoPath = sessionBasePath;
+    const spawned = spawnScrcpyForSession(config.recordVideoPath);
+    if (!spawned.success) return spawned;
+  }
+
+  isPaused = false;
+  markSessionRunning();
+  const payload = sessionPayload();
+  mainWindow?.webContents.send('recording-resumed', payload);
+  return { success: true, message: 'Gravação retomada.', ...payload };
 }
 
 ipcMain.handle('stop-recording', async () => {
@@ -1494,8 +2139,49 @@ function waitForClose(proc, timeoutMs = 8000) {
   });
 }
 
+async function finalizeVideoSegments() {
+  if (!isPaused && config.recordVideoPath) {
+    const current = config.recordVideoPath;
+    if (fs.existsSync(current) && !sessionSegments.includes(current)) {
+      sessionSegments.push(current);
+    }
+  }
+
+  const parts = sessionSegments.filter((p) => p && fs.existsSync(p));
+  if (parts.length === 0) {
+    return { success: false, path: null, message: 'Nenhum segmento de vídeo encontrado.' };
+  }
+
+  const outPath = sessionBasePath || parts[0];
+  if (parts.length === 1) {
+    if (parts[0] !== outPath) {
+      try {
+        if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+        fs.renameSync(parts[0], outPath);
+        return { success: true, path: outPath };
+      } catch (_) {
+        return { success: true, path: parts[0] };
+      }
+    }
+    return { success: true, path: outPath };
+  }
+
+  const concat = await concatVideoSegments(parts, outPath);
+  if (concat.success) {
+    for (const part of parts) {
+      try {
+        if (part !== outPath && fs.existsSync(part)) fs.unlinkSync(part);
+      } catch (_) {
+        // ignore
+      }
+    }
+    return { success: true, path: outPath };
+  }
+  return { success: false, path: parts[0], message: concat.message };
+}
+
 async function stopEverything() {
-  if (!isRecording && !scrcpyProcess) {
+  if (!isRecording && !scrcpyProcess && !isFinalizing) {
     return { success: true, message: 'Nada estava em execução.' };
   }
 
@@ -1503,131 +2189,517 @@ async function stopEverything() {
   const wasRecord = sessionMode === 'record';
   const usedObs = sessionUseObs;
   const shouldCloseObs = sessionObsLaunchedByApp;
+  const audioSrc = sessionAudioSource;
+  const needsAudioSync = usedObs && wasRecord;
+
+  // Se ainda estava pausado ao encerrar, fecha o intervalo de pausa.
+  if (isPaused && pauseBeganAt != null) {
+    const durationSec = Math.max(0, (Date.now() - pauseBeganAt) / 1000);
+    if (durationSec >= 0.05) {
+      sessionPauseGaps.push({
+        startSec: pauseBeganVideoSec || 0,
+        durationSec,
+      });
+    }
+    pauseBeganAt = null;
+    pauseBeganVideoSec = null;
+  }
+  markSessionPausedTiming();
+
+  isFinalizing = true;
+  emitFinalizePhase('stopping', {
+    message: wasRecord
+      ? (needsAudioSync
+        ? 'A parar captura — em seguida sincroniza o áudio.'
+        : 'A encerrar e a guardar o vídeo…')
+      : 'A encerrar o espelhamento…',
+    needsAudioSync,
+  });
 
   let obsAudioPath = null;
+  let obsAudioWarning = '';
+
+  // 1) Para o OBS primeiro — evita áudio a continuar depois do vídeo.
   if (usedObs) {
-    try {
-      const stopResp = await obs.call('StopRecord');
-      obsAudioPath = stopResp?.outputPath || null;
-    } catch (e) {
-      // pode já estar parado
+    const stopped = await stopObsAudioCapture();
+    if (stopped.success && stopped.path) {
+      obsAudioPath = stopped.path;
+      if (stopped.warning) obsAudioWarning = stopped.warning;
+    } else {
+      obsAudioWarning = stopped.message || 'Áudio OBS não encontrado.';
+      console.warn(obsAudioWarning);
     }
   }
 
-  if (scrcpyProcess) {
-    const proc = scrcpyProcess;
-    scrcpyProcess = null;
-
-    try {
-      if (process.platform === 'win32') {
-        exec(`taskkill /pid ${proc.pid} /T`);
-      } else {
-        proc.kill('SIGINT');
-      }
-    } catch (e) {
-      // ignore
-    }
-
-    await waitForClose(proc, 5000);
-
-    if (proc.exitCode === null) {
-      try {
-        if (process.platform === 'win32') {
-          exec(`taskkill /pid ${proc.pid} /T /F`);
-        } else {
-          proc.kill('SIGKILL');
-        }
-      } catch (e) {
-        // ignore
-      }
-      await waitForClose(proc, 3000);
-    }
+  // 2) Fecha o scrcpy com graceful stop para o MKV ficar com duração completa.
+  await killScrcpyProcess();
+  if (wasRecord && config.recordVideoPath) {
+    await waitForFileStable(config.recordVideoPath);
   }
 
   isRecording = false;
-  mainWindow?.webContents.send('recording-stopped');
+  isPaused = false;
 
   if (!wasRecord) {
+    sessionSegments = [];
+    sessionBasePath = null;
+    sessionPauseGaps = [];
+    pauseBeganAt = null;
+    pauseBeganVideoSec = null;
+    resetSessionTiming();
     if (shouldCloseObs) await closeObsIfLaunchedByApp();
-    return { success: true, message: 'Captura encerrada.', videoPath: null };
+    clearFinalizeState();
+    const captureResult = { success: true, message: 'Captura encerrada.', videoPath: null, synced: false };
+    mainWindow?.webContents.send('recording-stopped', captureResult);
+    return captureResult;
   }
 
-  await new Promise((r) => setTimeout(r, 500));
+  await new Promise((r) => setTimeout(r, 400));
+
+  const partsForCount = [...sessionSegments];
+  if (config.recordVideoPath && !partsForCount.includes(config.recordVideoPath)) {
+    partsForCount.push(config.recordVideoPath);
+  }
+  const willJoin = partsForCount.filter((p) => p && fs.existsSync(p)).length > 1;
+
+  if (willJoin) {
+    emitFinalizePhase('joining', {
+      message: 'A juntar os segmentos da pausa num só ficheiro…',
+      segmentCount: partsForCount.length,
+      needsAudioSync,
+    });
+  }
+
+  const finalized = await finalizeVideoSegments();
+  let videoPath = finalized.path;
+  config.recordVideoPath = videoPath;
+
+  if (videoPath) {
+    const repaired = await remuxVideoIfNeeded(videoPath);
+    videoPath = repaired.path;
+    config.recordVideoPath = videoPath;
+  }
 
   let result;
-  if (obsAudioPath && config.recordVideoPath) {
-    const syncedPath = config.recordVideoPath.replace(/\.(mkv|mp4)$/i, '-sync.$1');
-    const merge = await mergeVideoAudio(config.recordVideoPath, obsAudioPath, syncedPath);
+  if (obsAudioPath && videoPath) {
+    emitFinalizePhase('syncing', {
+      message: audioSrc === 'phone-mic'
+        ? 'A misturar áudio do celular com o microfone…'
+        : 'A alinhar o áudio do PC com o vídeo…',
+      needsAudioSync: true,
+    });
+
+    const syncedPath = videoPath.replace(/\.(mkv|mp4)$/i, '-sync.$1');
+    const mergeFn = audioSrc === 'phone-mic' ? mixVideoPhoneAndMic : mergeVideoAudio;
+    const merge = await mergeFn(videoPath, obsAudioPath, syncedPath);
     if (merge.success) {
+      const durNote = (merge.videoDur != null && merge.finalDur != null)
+        ? ` (vídeo ${formatSyncClock(merge.videoDur)} + áudio ${formatSyncClock(merge.audioDur)} → ${formatSyncClock(merge.finalDur)})`
+        : '';
       result = {
         success: true,
-        message: 'Arquivo sincronizado gerado!',
-        videoPath: syncedPath
+        synced: true,
+        mergeOk: true,
+        complete: !!merge.complete,
+        videoDur: merge.videoDur,
+        audioDur: merge.audioDur,
+        finalDur: merge.finalDur,
+        message: audioSrc === 'phone-mic'
+          ? `Pronto: sync completo celular+mic.${durNote}`
+          : (obsAudioWarning
+            ? `Pronto: sync completo.${durNote} Aviso: ${obsAudioWarning}`
+            : `Pronto: sync completo — nenhum lado cortado.${durNote}`),
+        videoPath: syncedPath,
       };
     } else {
       result = {
         success: true,
-        message: `Gravação salva, mas a mesclagem falhou: ${merge.message}`,
-        videoPath: config.recordVideoPath
+        synced: false,
+        mergeOk: false,
+        complete: false,
+        videoDur: merge.videoDur,
+        audioDur: merge.audioDur,
+        finalDur: merge.finalDur,
+        message: `Vídeo guardado, mas a sincronização falhou: ${merge.message}${obsAudioWarning ? ` | ${obsAudioWarning}` : ''}`,
+        videoPath,
       };
     }
   } else {
     result = {
       success: true,
-      message: sessionAudioSource === 'phone'
-        ? 'Gravação salva (vídeo + áudio do celular)!'
-        : 'Gravação parada com sucesso!',
-      videoPath: config.recordVideoPath
+      synced: false,
+      mergeOk: null,
+      message: usedObs && !obsAudioPath
+        ? `Vídeo guardado, mas sem áudio OBS. ${obsAudioWarning || ''}`.trim()
+        : audioSrc === 'phone' || audioSrc === 'phone-mic'
+          ? 'Pronto: vídeo com áudio do celular guardado.'
+          : finalized.success
+            ? 'Pronto: gravação guardada.'
+            : `Gravação encerrada. ${finalized.message || ''}`.trim(),
+      videoPath,
     };
   }
 
-  // Fecha só o OBS que o ClevenRec abriu em segundo plano
+  sessionSegments = [];
+  sessionBasePath = null;
+  sessionPauseGaps = [];
+  pauseBeganAt = null;
+  pauseBeganVideoSec = null;
+  resetSessionTiming();
+
   if (shouldCloseObs) {
     await closeObsIfLaunchedByApp();
   }
 
+  clearFinalizeState();
+  mainWindow?.webContents.send('recording-stopped', result);
   return result;
 }
 
-function mergeVideoAudio(videoPath, audioPath, outputPath) {
+function concatVideoSegments(parts, outputPath) {
   return new Promise((resolve) => {
-    if (!fs.existsSync(videoPath)) {
-      return resolve({ success: false, message: `Vídeo não encontrado: ${videoPath}` });
-    }
-    if (!fs.existsSync(audioPath)) {
-      return resolve({ success: false, message: `Áudio do OBS não encontrado: ${audioPath}` });
-    }
+    const listPath = `${outputPath}.concat.txt`;
+    const listBody = parts
+      .map((p) => `file '${String(p).replace(/\\/g, '/').replace(/'/g, "'\\''")}'`)
+      .join('\n');
 
-    const offsetSec = (obsStartTime && scrcpyStartTime && scrcpyStartTime > obsStartTime)
-      ? (scrcpyStartTime - obsStartTime) / 1000
-      : 0;
+    try {
+      fs.writeFileSync(listPath, listBody, 'utf8');
+    } catch (err) {
+      return resolve({ success: false, message: `Lista concat: ${err.message}` });
+    }
 
     const args = [
       '-y',
-      '-i', videoPath,
-      '-ss', offsetSec.toFixed(3),
-      '-i', audioPath,
-      '-map', '0:v:0',
-      '-map', '1:a:0?',
-      '-c:v', 'copy',
-      '-c:a', 'aac',
-      '-shortest',
+      '-f', 'concat',
+      '-safe', '0',
+      '-i', listPath,
+      '-c', 'copy',
       outputPath,
     ];
 
     const ff = spawn(config.ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     ff.stderr.on('data', (d) => { stderr += d.toString(); });
-    ff.on('error', (err) => resolve({ success: false, message: `ffmpeg não encontrado: ${err.message}` }));
+    ff.on('error', (err) => {
+      try { fs.unlinkSync(listPath); } catch (_) { /* ignore */ }
+      resolve({ success: false, message: `ffmpeg não encontrado: ${err.message}` });
+    });
     ff.on('close', (code) => {
+      try { fs.unlinkSync(listPath); } catch (_) { /* ignore */ }
       if (code === 0) {
         resolve({ success: true });
       } else {
         const lastLines = stderr.trim().split('\n').slice(-5).join('\n');
+        resolve({ success: false, message: lastLines || `ffmpeg concat saiu com código ${code}` });
+      }
+    });
+  });
+}
+
+function resolveFfprobePath() {
+  const ff = String(config.ffmpegPath || 'ffmpeg');
+  const probed = ff.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1');
+  if (probed !== ff && fs.existsSync(probed)) return probed;
+  const beside = path.join(path.dirname(ff), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+  if (fs.existsSync(beside)) return beside;
+  return probed;
+}
+
+function probeDurationSec(mediaPath) {
+  return new Promise((resolve) => {
+    const ffprobe = resolveFfprobePath();
+    const args = [
+      '-v', 'error',
+      '-show_entries', 'format=duration',
+      '-of', 'default=noprint_wrappers=1:nokey=1',
+      mediaPath,
+    ];
+    const proc = spawn(ffprobe, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    proc.stdout.on('data', (d) => { out += d.toString(); });
+    proc.on('error', () => resolve(null));
+    proc.on('close', (code) => {
+      if (code !== 0) return resolve(null);
+      const n = parseFloat(String(out).trim());
+      resolve(Number.isFinite(n) && n > 0 ? n : null);
+    });
+  });
+}
+
+function computeAvOffsetSec() {
+  if (!obsStartTime || !scrcpyStartTime) return 0;
+  // Áudio OBS começa antes do vídeo → cortar o início do áudio.
+  return Math.max(0, (scrcpyStartTime - obsStartTime) / 1000);
+}
+
+/**
+ * Insere silêncio no áudio OBS nos intervalos em que o vídeo (scrcpy) continuou
+ * a gravar com o OBS em PauseRecord — alinha os eixos sem cortar o vídeo.
+ */
+function buildObsAudioAlignFilter(gaps, videoDurSec) {
+  const dur = Math.max(0.1, videoDurSec || 0.1);
+  const sorted = (gaps || [])
+    .map((g) => ({
+      startSec: Math.max(0, Number(g.startSec) || 0),
+      durationSec: Math.max(0, Number(g.durationSec) || 0),
+    }))
+    .filter((g) => g.durationSec >= 0.05)
+    .sort((a, b) => a.startSec - b.startSec);
+
+  if (sorted.length === 0) {
+    return `[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=${dur.toFixed(3)}[aout]`;
+  }
+
+  const filters = [];
+  const concatInputs = [];
+  let audioCursor = 0;
+  let videoCursor = 0;
+  let idx = 0;
+
+  for (const gap of sorted) {
+    if (gap.startSec >= dur) break;
+    const start = Math.min(gap.startSec, dur);
+    const piece = start - videoCursor;
+    if (piece > 0.02) {
+      const label = `oa${idx}`;
+      filters.push(
+        `[1:a]atrim=${audioCursor.toFixed(3)}:${(audioCursor + piece).toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[${label}]`
+      );
+      concatInputs.push(`[${label}]`);
+      audioCursor += piece;
+      idx += 1;
+    }
+
+    const silenceDur = Math.min(gap.durationSec, Math.max(0, dur - start));
+    if (silenceDur > 0.02) {
+      const label = `os${idx}`;
+      filters.push(
+        `anullsrc=r=48000:cl=stereo,atrim=0:${silenceDur.toFixed(3)},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[${label}]`
+      );
+      concatInputs.push(`[${label}]`);
+      idx += 1;
+    }
+    videoCursor = start + silenceDur;
+  }
+
+  const remain = dur - videoCursor;
+  if (remain > 0.02) {
+    const label = `oa${idx}`;
+    filters.push(
+      `[1:a]atrim=start=${audioCursor.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=${remain.toFixed(3)}[${label}]`
+    );
+    concatInputs.push(`[${label}]`);
+    idx += 1;
+  }
+
+  if (concatInputs.length === 0) {
+    return `[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=${dur.toFixed(3)}[aout]`;
+  }
+  if (concatInputs.length === 1) {
+    // renomeia a única saída para [aout]
+    const last = filters[filters.length - 1];
+    filters[filters.length - 1] = last.replace(/\[[^\]]+\]$/, '[aout]');
+    return filters.join(';');
+  }
+
+  filters.push(`${concatInputs.join('')}concat=n=${concatInputs.length}:v=0:a=1[aout]`);
+  return filters.join(';');
+}
+
+function runFfmpeg(args) {
+  return new Promise((resolve) => {
+    const ff = spawn(config.ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    ff.stderr.on('data', (d) => { stderr += d.toString(); });
+    ff.on('error', (err) => resolve({ success: false, message: `ffmpeg não encontrado: ${err.message}` }));
+    ff.on('close', (code) => {
+      if (code === 0) resolve({ success: true });
+      else {
+        const lastLines = stderr.trim().split('\n').slice(-6).join('\n');
         resolve({ success: false, message: lastLines || `ffmpeg saiu com código ${code}` });
       }
     });
   });
+}
+
+async function mergeVideoAudio(videoPath, audioPath, outputPath) {
+  if (!fs.existsSync(videoPath)) {
+    return { success: false, message: `Vídeo não encontrado: ${videoPath}` };
+  }
+  if (!fs.existsSync(audioPath)) {
+    return { success: false, message: `Áudio do OBS não encontrado: ${audioPath}` };
+  }
+
+  const offsetSec = computeAvOffsetSec();
+  const videoDur = (await probeDurationSec(videoPath)) || 0;
+  const audioDurRaw = (await probeDurationSec(audioPath)) || 0;
+  const usefulAudio = Math.max(0, audioDurRaw - offsetSec);
+  // Duração final = o mais longo dos dois eixos alinhados — não corta nenhum lado.
+  const finalDur = Math.max(videoDur || 0, usefulAudio || 0, 0.1);
+  const videoPad = Math.max(0, finalDur - (videoDur || 0));
+  const gaps = sessionPauseGaps.slice();
+
+  emitFinalizePhase('syncing', {
+    needsAudioSync: true,
+    videoDur,
+    audioDur: usefulAudio,
+    finalDur,
+    message:
+      `Sync completo: vídeo ${formatSyncClock(videoDur)} · áudio ${formatSyncClock(usefulAudio)}` +
+      ` → ${formatSyncClock(finalDur)}` +
+      (videoPad > 0.05 ? ' (preenche vídeo até ao fim do áudio)' : '') +
+      (usefulAudio + 0.05 < videoDur ? ' (silêncio no fim do áudio)' : ''),
+  });
+
+  const audioFilter = buildObsAudioAlignFilter(gaps, finalDur);
+  let filter;
+  let mapVideo;
+  let videoCodecArgs;
+
+  if (videoPad > 0.05) {
+    // Congela o último frame para cobrir áudio que sobrou — sem cortar o OBS.
+    filter = `[0:v]tpad=stop_mode=clone:stop_duration=${videoPad.toFixed(3)}[vout];${audioFilter}`;
+    mapVideo = '[vout]';
+    videoCodecArgs = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p'];
+  } else {
+    // Vídeo intacto (copy) — só processa o áudio até à duração total.
+    filter = audioFilter;
+    mapVideo = '0:v:0';
+    videoCodecArgs = ['-c:v', 'copy'];
+  }
+
+  const primaryArgs = [
+    '-y',
+    '-i', videoPath,
+    '-ss', offsetSec.toFixed(3),
+    '-i', audioPath,
+    '-filter_complex', filter,
+    '-map', mapVideo,
+    '-map', '[aout]',
+    ...videoCodecArgs,
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    '-t', finalDur.toFixed(3),
+    outputPath,
+  ];
+
+  const primary = await runFfmpeg(primaryArgs);
+  if (primary.success) {
+    return {
+      success: true,
+      videoDur,
+      audioDur: usefulAudio,
+      finalDur,
+      complete: true,
+    };
+  }
+
+  // Fallback: ainda sem -shortest — usa max duration + apad.
+  const simpleFilter = videoPad > 0.05
+    ? `[0:v]tpad=stop_mode=clone:stop_duration=${videoPad.toFixed(3)}[vout];[1:a]aresample=48000,apad=whole_dur=${finalDur.toFixed(3)}[aout]`
+    : `[1:a]aresample=48000,apad=whole_dur=${finalDur.toFixed(3)}[aout]`;
+  const simpleArgs = [
+    '-y',
+    '-i', videoPath,
+    '-ss', offsetSec.toFixed(3),
+    '-i', audioPath,
+    '-filter_complex', simpleFilter,
+    '-map', videoPad > 0.05 ? '[vout]' : '0:v:0',
+    '-map', '[aout]',
+    ...(videoPad > 0.05
+      ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p']
+      : ['-c:v', 'copy']),
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    '-t', finalDur.toFixed(3),
+    outputPath,
+  ];
+  const simple = await runFfmpeg(simpleArgs);
+  if (simple.success) {
+    return {
+      success: true,
+      message: 'Sync completo (fallback).',
+      videoDur,
+      audioDur: usefulAudio,
+      finalDur,
+      complete: true,
+    };
+  }
+  return {
+    success: false,
+    message: primary.message || simple.message || 'Falha ao mesclar áudio OBS',
+    videoDur,
+    audioDur: usefulAudio,
+    finalDur,
+  };
+}
+
+/** Mistura áudio do celular (scrcpy) com microfone OBS — sem cortar nenhum lado. */
+async function mixVideoPhoneAndMic(videoPath, audioPath, outputPath) {
+  if (!fs.existsSync(videoPath)) {
+    return { success: false, message: `Vídeo não encontrado: ${videoPath}` };
+  }
+  if (!fs.existsSync(audioPath)) {
+    return { success: false, message: `Áudio do OBS não encontrado: ${audioPath}` };
+  }
+
+  const offsetSec = computeAvOffsetSec();
+  const videoDur = (await probeDurationSec(videoPath)) || 0;
+  const audioDurRaw = (await probeDurationSec(audioPath)) || 0;
+  const usefulAudio = Math.max(0, audioDurRaw - offsetSec);
+  const finalDur = Math.max(videoDur || 0, usefulAudio || 0, 0.1);
+  const videoPad = Math.max(0, finalDur - (videoDur || 0));
+  const gaps = sessionPauseGaps.slice();
+
+  emitFinalizePhase('syncing', {
+    needsAudioSync: true,
+    videoDur,
+    audioDur: usefulAudio,
+    finalDur,
+    message:
+      `Sync celular+mic: vídeo ${formatSyncClock(videoDur)} · mic ${formatSyncClock(usefulAudio)}` +
+      ` → ${formatSyncClock(finalDur)}`,
+  });
+
+  const micAlign = buildObsAudioAlignFilter(gaps, finalDur).replace('[aout]', '[mic]');
+  const filter = (
+    (videoPad > 0.05
+      ? `[0:v]tpad=stop_mode=clone:stop_duration=${videoPad.toFixed(3)}[vout];`
+      : '')
+    + `${micAlign};`
+    + `[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=${finalDur.toFixed(3)}[phone];`
+    + `[phone][mic]amix=inputs=2:duration=longest:dropout_transition=0,apad=whole_dur=${finalDur.toFixed(3)}[aout]`
+  );
+
+  const args = [
+    '-y',
+    '-i', videoPath,
+    '-ss', offsetSec.toFixed(3),
+    '-i', audioPath,
+    '-filter_complex', filter,
+    '-map', videoPad > 0.05 ? '[vout]' : '0:v:0',
+    '-map', '[aout]',
+    ...(videoPad > 0.05
+      ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p']
+      : ['-c:v', 'copy']),
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    '-t', finalDur.toFixed(3),
+    outputPath,
+  ];
+
+  const mixed = await runFfmpeg(args);
+  if (mixed.success) {
+    return {
+      success: true,
+      videoDur,
+      audioDur: usefulAudio,
+      finalDur,
+      complete: true,
+    };
+  }
+  return mergeVideoAudio(videoPath, audioPath, outputPath);
 }
 
 ipcMain.handle('choose-folder', async () => {
