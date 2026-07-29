@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('api', {
   transferChooseSaveDir: () => ipcRenderer.invoke('transfer-choose-save-dir'),
   transferPush: (payload) => ipcRenderer.invoke('transfer-push', payload),
   transferPull: (payload) => ipcRenderer.invoke('transfer-pull', payload),
+  transferCancel: () => ipcRenderer.invoke('transfer-cancel'),
   transferPreview: (payload) => ipcRenderer.invoke('transfer-preview', payload),
   openPath: (target) => ipcRenderer.invoke('open-path', target),
 
@@ -34,4 +35,5 @@ contextBridge.exposeInMainWorld('api', {
   onRecordingError: (callback) => ipcRenderer.on('recording-error', (event, msg) => callback(msg)),
   onStatusText: (callback) => ipcRenderer.on('status-text', (event, text) => callback(text)),
   onUpdateStatus: (callback) => ipcRenderer.on('update-status', (event, data) => callback(data)),
+  onTransferProgress: (callback) => ipcRenderer.on('transfer-progress', (event, data) => callback(data)),
 });

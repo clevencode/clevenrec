@@ -685,6 +685,7 @@ function createWindow() {
         splashWindow = null;
       }
       mainWindow.show();
+      mainWindow.maximize();
       mainWindow.focus();
     };
     setTimeout(reveal, 1200);
@@ -1105,6 +1106,189 @@ function runAdb(adbPath, args, { timeout = 15000 } = {}) {
         stdout: (stdout || '').toString(),
         stderr: (stderr || '').toString(),
         error: err,
+      });
+    });
+  });
+}
+
+function parseAdbTransferPercent(chunk) {
+  const text = String(chunk || '');
+  const matches = [...text.matchAll(/\[\s*(\d{1,3})\s*%\]/g)];
+  if (!matches.length) return null;
+  const n = Number(matches[matches.length - 1][1]);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(100, Math.max(0, n));
+}
+
+function emitTransferProgress(payload = {}) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('transfer-progress', payload);
+}
+
+let activeTransferProc = null;
+let transferCancelRequested = false;
+let transferEtaAnchor = null; // { startedAt, lastPercent, lastAt }
+
+function resetTransferEta(percent = 0) {
+  const now = Date.now();
+  transferEtaAnchor = {
+    startedAt: now,
+    lastPercent: Math.max(0, Number(percent) || 0),
+    lastAt: now,
+  };
+}
+
+function estimateTransferEtaSec(percent) {
+  const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+  if (!transferEtaAnchor || pct < 3) return null;
+  const now = Date.now();
+  const elapsedSec = (now - transferEtaAnchor.startedAt) / 1000;
+  // Evita ETA instável nos primeiros segundos.
+  if (elapsedSec < 1.6) return null;
+  const rate = pct / elapsedSec; // % / s desde o início
+  if (rate < 0.08) return null;
+  const remaining = (100 - pct) / rate;
+  if (!Number.isFinite(remaining) || remaining < 0) return null;
+  return remaining;
+}
+
+function formatTransferEta(sec) {
+  if (sec == null || !Number.isFinite(sec)) return '';
+  if (sec < 25) return 'Menos de 1 min';
+  const mins = Math.max(1, Math.ceil(sec / 60));
+  if (mins === 1) return 'Cerca de 1 min';
+  if (mins < 60) return `Cerca de ${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (m === 0) return h === 1 ? 'Cerca de 1 h' : `Cerca de ${h} h`;
+  return `Cerca de ${h} h ${m} min`;
+}
+
+function killTransferProcess(proc) {
+  if (!proc || proc.exitCode !== null) return;
+  const pid = proc.pid;
+  if (process.platform === 'win32' && pid) {
+    try {
+      spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      return;
+    } catch (_) { /* fallback abaixo */ }
+  }
+  try { proc.kill(); } catch (_) { /* ignore */ }
+}
+
+function cancelActiveTransfer() {
+  transferCancelRequested = true;
+  emitTransferProgress({
+    active: true,
+    status: 'canceling',
+    indeterminate: true,
+    percent: 0,
+    canCancel: false,
+    label: 'A cancelar…',
+    etaLabel: 'A interromper a transferência',
+  });
+  if (activeTransferProc) {
+    killTransferProcess(activeTransferProc);
+  }
+  return { success: true, message: 'A cancelar transferência…' };
+}
+
+/**
+ * adb push/pull com progresso em tempo real (stderr: "[ 45%] path").
+ */
+function runAdbTransfer(adbPath, args, {
+  timeout = 30 * 60 * 1000,
+  onProgress = null,
+} = {}) {
+  const argv = Array.isArray(args) ? args : [];
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let lastPercent = null;
+    let timer = null;
+    let proc;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (activeTransferProc === proc) activeTransferProc = null;
+      resolve(result);
+    };
+
+    if (transferCancelRequested) {
+      return finish({
+        ok: false,
+        canceled: true,
+        stdout: '',
+        stderr: 'Transferência cancelada.',
+        error: new Error('canceled'),
+      });
+    }
+
+    try {
+      proc = spawn(adbPath, argv, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      activeTransferProc = proc;
+    } catch (err) {
+      return finish({
+        ok: false,
+        stdout: '',
+        stderr: err?.message || String(err),
+        error: err,
+      });
+    }
+
+    if (timeout > 0) {
+      timer = setTimeout(() => {
+        killTransferProcess(proc);
+        finish({
+          ok: false,
+          stdout,
+          stderr: (stderr + '\nTimeout na transferência.').trim(),
+          error: new Error('timeout'),
+        });
+      }, timeout);
+    }
+
+    const handleChunk = (buf, stream) => {
+      const chunk = buf.toString();
+      if (stream === 'out') stdout += chunk;
+      else stderr += chunk;
+      if (typeof onProgress !== 'function') return;
+      const pct = parseAdbTransferPercent(chunk);
+      if (pct == null || pct === lastPercent) return;
+      lastPercent = pct;
+      try { onProgress(pct, chunk); } catch (_) { /* ignore */ }
+    };
+
+    proc.stdout.on('data', (d) => handleChunk(d, 'out'));
+    proc.stderr.on('data', (d) => handleChunk(d, 'err'));
+    proc.on('error', (err) => {
+      finish({
+        ok: false,
+        canceled: !!transferCancelRequested,
+        stdout,
+        stderr: stderr || err.message || String(err),
+        error: err,
+      });
+    });
+    proc.on('close', (code) => {
+      const canceled = !!transferCancelRequested;
+      finish({
+        ok: code === 0 && !canceled,
+        canceled,
+        stdout,
+        stderr: canceled
+          ? (stderr || 'Transferência cancelada.').trim()
+          : stderr,
+        error: code === 0 && !canceled ? null : new Error(canceled ? 'canceled' : `adb exit ${code}`),
       });
     });
   });
@@ -2961,15 +3145,86 @@ ipcMain.handle('transfer-push', async (_event, payload = {}) => safeIpc(async ()
   ensureRuntimePaths();
   const adbPath = getAdbPath();
 
+  transferCancelRequested = false;
+  resetTransferEta(0);
+
   const sent = [];
-  for (const item of items) {
+  const total = items.length;
+  for (let i = 0; i < items.length; i += 1) {
+    if (transferCancelRequested) {
+      emitTransferProgress({ active: false, canceled: true });
+      return {
+        success: false,
+        canceled: true,
+        message: sent.length
+          ? `Transferência cancelada. Já enviados: ${sent.join(', ')}`
+          : 'Transferência cancelada.',
+        sent,
+        serial: info.serial,
+      };
+    }
+
+    const item = items[i];
+    const basePercent = Math.round((i / Math.max(1, total)) * 100);
+    emitTransferProgress({
+      active: true,
+      phase: 'push',
+      indeterminate: true,
+      percent: basePercent,
+      current: i + 1,
+      total,
+      name: item.name,
+      etaSec: null,
+      etaLabel: '',
+      canCancel: true,
+      label: total > 1
+        ? `A enviar ${i + 1}/${total}: ${item.name}`
+        : `A enviar: ${item.name}`,
+    });
+
     // adb push copia pastas recursivamente para remoteDir/nome
-    const result = await runAdb(
+    const result = await runAdbTransfer(
       adbPath,
       ['-s', info.serial, 'push', item.path, remoteDir + '/'],
-      { timeout: 30 * 60 * 1000 }
+      {
+        timeout: 30 * 60 * 1000,
+        onProgress: (filePercent) => {
+          const overall = ((i + (filePercent / 100)) / Math.max(1, total)) * 100;
+          const percent = Math.round(Math.min(99, overall));
+          const etaSec = estimateTransferEtaSec(percent);
+          emitTransferProgress({
+            active: true,
+            phase: 'push',
+            indeterminate: false,
+            percent,
+            filePercent,
+            current: i + 1,
+            total,
+            name: item.name,
+            etaSec,
+            etaLabel: formatTransferEta(etaSec),
+            canCancel: true,
+            label: total > 1
+              ? `A enviar ${i + 1}/${total}: ${item.name}`
+              : `A enviar: ${item.name}`,
+          });
+        },
+      }
     );
+    if (result.canceled || transferCancelRequested) {
+      emitTransferProgress({ active: false, canceled: true });
+      return {
+        success: false,
+        canceled: true,
+        message: sent.length
+          ? `Transferência cancelada. Já enviados: ${sent.join(', ')}`
+          : 'Transferência cancelada.',
+        sent,
+        serial: info.serial,
+      };
+    }
     if (!result.ok) {
+      emitTransferProgress({ active: false });
       return {
         success: false,
         message: (result.stderr || result.stdout || `Falha ao enviar ${item.name}`).trim().slice(0, 300),
@@ -2979,6 +3234,20 @@ ipcMain.handle('transfer-push', async (_event, payload = {}) => safeIpc(async ()
     }
     sent.push(item.isDir ? `${item.name}/` : item.name);
   }
+
+  emitTransferProgress({
+    active: true,
+    phase: 'push',
+    indeterminate: false,
+    percent: 100,
+    current: total,
+    total,
+    name: items[items.length - 1]?.name || '',
+    etaSec: 0,
+    etaLabel: '',
+    canCancel: false,
+    label: 'Envio concluído',
+  });
 
   const folders = items.filter((i) => i.isDir).length;
   const files = items.length - folders;
@@ -3018,12 +3287,61 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
   if (!info.success) return info;
   ensureRuntimePaths();
   const adbPath = getAdbPath();
-  const result = await runAdb(
+  const name = path.posix.basename(remotePath);
+
+  transferCancelRequested = false;
+  resetTransferEta(0);
+
+  emitTransferProgress({
+    active: true,
+    phase: 'pull',
+    indeterminate: true,
+    percent: 0,
+    current: 1,
+    total: 1,
+    name,
+    etaSec: null,
+    etaLabel: '',
+    canCancel: true,
+    label: `A baixar: ${name}`,
+  });
+
+  const result = await runAdbTransfer(
     adbPath,
     ['-s', info.serial, 'pull', remotePath, localDir],
-    { timeout: 10 * 60 * 1000 }
+    {
+      timeout: 10 * 60 * 1000,
+      onProgress: (filePercent) => {
+        const percent = Math.min(99, filePercent);
+        const etaSec = estimateTransferEtaSec(percent);
+        emitTransferProgress({
+          active: true,
+          phase: 'pull',
+          indeterminate: false,
+          percent,
+          filePercent,
+          current: 1,
+          total: 1,
+          name,
+          etaSec,
+          etaLabel: formatTransferEta(etaSec),
+          canCancel: true,
+          label: `A baixar: ${name}`,
+        });
+      },
+    }
   );
+  if (result.canceled || transferCancelRequested) {
+    emitTransferProgress({ active: false, canceled: true });
+    return {
+      success: false,
+      canceled: true,
+      message: 'Transferência cancelada.',
+      serial: info.serial,
+    };
+  }
   if (!result.ok) {
+    emitTransferProgress({ active: false });
     return {
       success: false,
       message: (result.stderr || result.stdout || 'Falha ao baixar.').trim().slice(0, 300),
@@ -3031,7 +3349,20 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
     };
   }
 
-  const name = path.posix.basename(remotePath);
+  emitTransferProgress({
+    active: true,
+    phase: 'pull',
+    indeterminate: false,
+    percent: 100,
+    current: 1,
+    total: 1,
+    name,
+    etaSec: 0,
+    etaLabel: '',
+    canCancel: false,
+    label: 'Download concluído',
+  });
+
   return {
     success: true,
     message: `Baixado: ${name} → ${localDir}`,
@@ -3040,6 +3371,10 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
     serial: info.serial,
   };
 }, 'Falha ao baixar arquivo'));
+
+ipcMain.handle('transfer-cancel', async () => {
+  return cancelActiveTransfer();
+});
 
 const PREVIEW_TEXT_MAX = 512 * 1024;
 const PREVIEW_LIMITS = {

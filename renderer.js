@@ -66,8 +66,14 @@ const els = {
   transferCrumb: document.getElementById('transferCrumb'),
   transferList: document.getElementById('transferList'),
   transferHint: document.getElementById('transferHint'),
+  transferProgress: document.getElementById('transferProgress'),
+  transferProgressLabel: document.getElementById('transferProgressLabel'),
+  transferProgressPct: document.getElementById('transferProgressPct'),
+  transferProgressBar: document.getElementById('transferProgressBar'),
+  transferProgressTrack: document.getElementById('transferProgressTrack'),
+  transferProgressEta: document.getElementById('transferProgressEta'),
+  btnTransferCancel: document.getElementById('btnTransferCancel'),
   transferCats: document.getElementById('transferCats'),
-  transferViews: document.getElementById('transferViews'),
   transferRoots: document.getElementById('transferRoots'),
   transferPreview: document.getElementById('transferPreview'),
   transferPreviewFrame: document.getElementById('transferPreviewFrame'),
@@ -1406,6 +1412,7 @@ Promise.all([
 /* —— Transferência PC ↔ celular (painel direito) —— */
 let transferSelected = null;
 let transferBusy = false;
+let transferCanceling = false;
 let transferEntries = [];
 const DOWNLOAD_ROOT = '/sdcard/Download';
 const DOWNLOAD_ALIASES = ['/sdcard/Download', '/storage/emulated/0/Download'];
@@ -1415,7 +1422,6 @@ let transferRoots = [
 let transferRootId = 'download';
 let transferCurrentPath = DOWNLOAD_ROOT;
 let transferCategory = 'all';
-let transferViewMode = (localStorage.getItem('clevenrec.transferView') === 'grid') ? 'grid' : 'list';
 let transferPreviewToken = 0;
 
 const TRANSFER_CAT_ORDER = ['folders', 'images', 'videos', 'audio', 'docs', 'other'];
@@ -1455,8 +1461,117 @@ const PREVIEWABLE_EXT = new Set([
   'txt', 'md', 'json', 'xml', 'csv', 'log',
 ]);
 
-function setTransferHint(text) {
-  if (els.transferHint) els.transferHint.textContent = text || '';
+function setTransferHint(text, tone = '') {
+  if (!els.transferHint) return;
+  els.transferHint.textContent = text || '';
+  els.transferHint.classList.remove('is-ok', 'is-warn', 'is-error');
+  if (tone === 'ok' || tone === 'warn' || tone === 'error') {
+    els.transferHint.classList.add(`is-${tone}`);
+  }
+}
+
+function defaultTransferHint() {
+  if (transferSelected) {
+    const kind = transferSelected.isDir
+      ? 'Pasta'
+      : (TRANSFER_CAT_LABELS[transferSelected.category] || 'Arquivo');
+    return `${kind}: ${transferSelected.name} · duplo clique abre ou baixa`;
+  }
+  return 'Envio vai para a pasta aberta · Baixar usa o item seleccionado';
+}
+
+function setTransferProgress(payload = {}) {
+  const root = els.transferProgress;
+  if (!root) return;
+
+  const active = payload.active !== false;
+  if (!active) {
+    root.classList.remove('is-visible', 'is-indeterminate', 'is-canceling', 'is-done');
+    root.setAttribute('aria-hidden', 'true');
+    if (els.transferProgressBar) els.transferProgressBar.style.width = '0%';
+    if (els.transferProgressPct) els.transferProgressPct.textContent = '0%';
+    if (els.transferProgressTrack) els.transferProgressTrack.setAttribute('aria-valuenow', '0');
+    if (els.transferProgressEta) els.transferProgressEta.textContent = '';
+    if (els.btnTransferCancel) {
+      els.btnTransferCancel.disabled = true;
+      els.btnTransferCancel.hidden = true;
+      els.btnTransferCancel.textContent = 'Cancelar';
+    }
+    return;
+  }
+
+  // Depois de pedir cancelamento, ignora updates de progresso “normais”.
+  if (transferCanceling && payload.status !== 'canceling' && !payload.canceled) {
+    return;
+  }
+
+  const status = payload.status
+    || (payload.canceled ? 'canceled' : (Number(payload.percent) >= 100 ? 'done' : 'running'));
+  const canceling = status === 'canceling' || !!transferCanceling;
+  const indeterminate = canceling ? true : !!payload.indeterminate;
+  const percent = Math.max(0, Math.min(100, Math.round(Number(payload.percent) || 0)));
+  const label = canceling
+    ? 'A cancelar…'
+    : (payload.label
+      || (payload.name
+        ? `${payload.phase === 'pull' ? 'A baixar' : 'A enviar'}: ${payload.name}`
+        : 'A transferir…'));
+  const canCancel = !canceling && status === 'running' && percent < 100 && payload.canCancel !== false;
+  const etaText = canceling
+    ? 'A interromper a transferência'
+    : (status === 'done' ? '' : (payload.etaLabel || ''));
+
+  root.classList.add('is-visible');
+  root.classList.toggle('is-indeterminate', indeterminate);
+  root.classList.toggle('is-canceling', canceling);
+  root.classList.toggle('is-done', status === 'done');
+  root.setAttribute('aria-hidden', 'false');
+  if (els.transferProgressLabel) els.transferProgressLabel.textContent = label;
+  if (els.transferProgressPct) {
+    els.transferProgressPct.textContent = indeterminate && percent <= 0
+      ? '…'
+      : `${percent}%`;
+  }
+  if (els.transferProgressBar && !indeterminate) {
+    els.transferProgressBar.style.width = `${percent}%`;
+  }
+  if (els.transferProgressTrack) {
+    els.transferProgressTrack.setAttribute('aria-valuenow', String(percent));
+  }
+  if (els.transferProgressEta) els.transferProgressEta.textContent = etaText;
+  if (els.btnTransferCancel) {
+    els.btnTransferCancel.hidden = false;
+    els.btnTransferCancel.disabled = !canCancel;
+    els.btnTransferCancel.textContent = canceling ? 'A cancelar…' : 'Cancelar';
+  }
+}
+
+function hideTransferProgress() {
+  setTransferProgress({ active: false });
+}
+
+async function cancelTransfer() {
+  if (!window.api.transferCancel || transferCanceling || !transferBusy) return;
+  transferCanceling = true;
+  setTransferProgress({
+    active: true,
+    status: 'canceling',
+    indeterminate: true,
+    percent: 0,
+    canCancel: false,
+    label: 'A cancelar…',
+  });
+  setTransferHint('A cancelar transferência…', 'warn');
+  try {
+    await window.api.transferCancel();
+  } catch (err) {
+    transferCanceling = false;
+    setTransferHint(err?.message || 'Não foi possível cancelar.', 'error');
+    if (els.btnTransferCancel) {
+      els.btnTransferCancel.disabled = false;
+      els.btnTransferCancel.textContent = 'Cancelar';
+    }
+  }
 }
 
 function normalizeRemotePath(p) {
@@ -1565,30 +1680,49 @@ function updateTransferActions(options = {}) {
   if (els.btnTransferPushFiles) {
     els.btnTransferPushFiles.disabled = !!transferBusy;
     els.btnTransferPushFiles.textContent = 'Enviar arquivos';
-    els.btnTransferPushFiles.title = 'Envia para a pasta aberta';
+    els.btnTransferPushFiles.title = 'Envia ficheiros do PC para a pasta aberta no telemóvel';
   }
   if (els.btnTransferPushFolder) {
     els.btnTransferPushFolder.disabled = !!transferBusy;
     els.btnTransferPushFolder.textContent = 'Enviar pasta';
-    els.btnTransferPushFolder.title = 'Envia pasta (com subpastas) para a pasta aberta';
+    els.btnTransferPushFolder.title = 'Envia uma pasta (com subpastas) para a pasta aberta';
   }
   if (els.btnTransferPull) {
     const canPull = !transferBusy && !!transferSelected;
     els.btnTransferPull.disabled = !canPull;
     els.btnTransferPull.textContent = transferSelected?.isDir ? 'Baixar pasta' : 'Baixar';
     els.btnTransferPull.title = canPull
-      ? (transferSelected?.isDir ? 'Baixar pasta seleccionada para o PC' : 'Baixar ficheiro seleccionado para o PC')
-      : 'Selecione um item na lista';
+      ? (transferSelected?.isDir
+        ? 'Baixa a pasta seleccionada para o PC'
+        : 'Baixa o ficheiro seleccionado para o PC')
+      : 'Seleccione um item na lista para baixar';
   }
   if (skipHint || transferBusy) return;
-  if (!transferSelected) {
-    setTransferHint('Pasta actual = destino do envio');
-    return;
+  setTransferHint(defaultTransferHint());
+}
+
+function setTransferBusy(busy, label, tone = '') {
+  transferBusy = busy;
+  if (!busy) transferCanceling = false;
+  const controls = [
+    els.btnTransferRefresh,
+    els.transferPath,
+  ];
+  controls.forEach((el) => {
+    if (el) el.disabled = !!busy;
+  });
+  if (els.transferCats) {
+    els.transferCats.querySelectorAll('button').forEach((btn) => {
+      btn.disabled = !!busy;
+    });
   }
-  const kind = transferSelected.isDir
-    ? 'Pasta'
-    : (TRANSFER_CAT_LABELS[transferSelected.category] || 'Arquivo');
-  setTransferHint(`${kind}: ${transferSelected.name} · duplo clique abre/baixa`);
+  if (els.transferPanel) {
+    els.transferPanel.classList.toggle('is-busy', !!busy);
+  }
+  syncTransferNav();
+  updateTransferActions({ skipHint: true });
+  if (label) setTransferHint(label, tone);
+  if (!busy) hideTransferProgress();
 }
 
 async function refreshTransferRoots() {
@@ -1632,33 +1766,6 @@ async function switchTransferRoot(rootKey) {
   await refreshTransferList({ force: true });
 }
 
-function setTransferBusy(busy, label) {
-  transferBusy = busy;
-  const controls = [
-    els.btnTransferRefresh,
-    els.transferPath,
-  ];
-  controls.forEach((el) => {
-    if (el) el.disabled = !!busy;
-  });
-  if (els.transferCats) {
-    els.transferCats.querySelectorAll('button').forEach((btn) => {
-      btn.disabled = !!busy;
-    });
-  }
-  if (els.transferViews) {
-    els.transferViews.querySelectorAll('button').forEach((btn) => {
-      btn.disabled = !!busy;
-    });
-  }
-  if (els.transferPanel) {
-    els.transferPanel.classList.toggle('is-busy', !!busy);
-  }
-  syncTransferNav();
-  updateTransferActions({ skipHint: true });
-  if (label) setTransferHint(label);
-}
-
 function formatSize(n) {
   if (n == null || Number.isNaN(n)) return '';
   if (n < 1024) return `${n} B`;
@@ -1677,29 +1784,6 @@ function fileExtension(name) {
   const dot = base.lastIndexOf('.');
   if (dot <= 0 || dot === base.length - 1) return '';
   return base.slice(dot + 1).toLowerCase();
-}
-
-function syncTransferViewButtons() {
-  if (!els.transferViews) return;
-  els.transferViews.querySelectorAll('[data-view]').forEach((btn) => {
-    const mode = btn.getAttribute('data-view') || 'list';
-    const active = mode === transferViewMode;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
-  if (els.transferList) {
-    els.transferList.classList.toggle('is-grid', transferViewMode === 'grid');
-    els.transferList.dataset.view = transferViewMode;
-  }
-}
-
-function setTransferViewMode(mode) {
-  transferViewMode = mode === 'grid' ? 'grid' : 'list';
-  try {
-    localStorage.setItem('clevenrec.transferView', transferViewMode);
-  } catch (_) { /* ignore quota / private mode */ }
-  syncTransferViewButtons();
-  renderTransferList(transferEntries, transferCurrentPath);
 }
 
 function transferIconFor(entry) {
@@ -1941,7 +2025,7 @@ function appendTransferEntry(entry, currentPath) {
   const metaParts = [];
   if (entry.isDir) metaParts.push('pasta');
   else {
-    if (transferViewMode === 'list') metaParts.push(TRANSFER_CAT_LABELS[cat] || 'Outros');
+    metaParts.push(TRANSFER_CAT_LABELS[cat] || 'Outros');
     const size = formatSize(entry.size);
     if (size) metaParts.push(size);
   }
@@ -1973,7 +2057,6 @@ function renderTransferList(entries = [], currentPath) {
   const previousSelectedPath = transferSelected?.path || null;
   transferEntries = Array.isArray(entries) ? entries : [];
   transferCurrentPath = currentPath || transferCurrentPath;
-  syncTransferViewButtons();
   syncTransferNav();
 
   const enriched = transferEntries.map((entry) => ({
@@ -2030,14 +2113,11 @@ function renderTransferList(entries = [], currentPath) {
     TRANSFER_CAT_ORDER.forEach((cat) => {
       const group = visible.filter((entry) => entry.category === cat);
       if (!group.length) return;
-      // Em grade, os ícones já separam tipos — cabeçalhos só na lista
-      if (transferViewMode === 'list') {
-        const header = document.createElement('li');
-        header.className = 'xfer-section';
-        header.setAttribute('role', 'presentation');
-        header.textContent = `${TRANSFER_CAT_LABELS[cat]} · ${group.length}`;
-        els.transferList.appendChild(header);
-      }
+      const header = document.createElement('li');
+      header.className = 'xfer-section';
+      header.setAttribute('role', 'presentation');
+      header.textContent = `${TRANSFER_CAT_LABELS[cat]} · ${group.length}`;
+      els.transferList.appendChild(header);
       group.forEach((entry) => appendTransferEntry(entry, transferCurrentPath));
     });
   } else {
@@ -2085,37 +2165,58 @@ async function refreshTransferList(options = {}) {
 async function pushToDevice(kind = 'files') {
   if (transferBusy) return;
   const isFolder = kind === 'folder';
-  setTransferBusy(true, isFolder ? 'A escolher pasta no PC…' : 'A escolher arquivos no PC…');
+  const destPath = clampToFilesRoot(els.transferPath.value.trim() || DOWNLOAD_ROOT);
+  setTransferBusy(true, isFolder ? 'Escolha a pasta no PC…' : 'Escolha os ficheiros no PC…');
   try {
     const picker = isFolder
       ? window.api.transferChooseFolder
       : window.api.transferChooseFiles;
     if (!picker) {
-      setTransferHint('API de envio indisponível. Reinicie a app.');
+      setTransferHint('Envio indisponível. Reinicie a app.', 'error');
       return;
     }
     const picked = await picker();
     if (!picked?.success) {
-      setTransferHint('Envio cancelado.');
+      setTransferHint('Seleção cancelada — nada foi enviado.');
       return;
     }
     const total = picked.files.length;
-    setTransferHint(isFolder ? 'A enviar pasta…' : `A enviar arquivo(s) (${total})…`);
+    const firstName = String(picked.files[0] || '').split(/[\\/]/).pop() || 'arquivo';
+    setTransferProgress({
+      active: true,
+      status: 'running',
+      phase: 'push',
+      indeterminate: true,
+      percent: 0,
+      current: 1,
+      total,
+      name: firstName,
+      canCancel: true,
+      label: isFolder
+        ? `A enviar pasta: ${firstName}`
+        : (total > 1 ? `A enviar ${total} ficheiros…` : `A enviar: ${firstName}`),
+    });
+    setTransferHint(`Destino no telemóvel: ${filesBreadcrumb(destPath)}`);
     const result = await window.api.transferPush({
-      remoteDir: clampToFilesRoot(els.transferPath.value.trim() || DOWNLOAD_ROOT),
+      remoteDir: destPath,
       files: picked.files,
     });
     const msg = result?.message || (result?.success ? 'Enviado.' : 'Falha no envio.');
+    if (result?.canceled) {
+      setTransferHint(msg || 'Transferência cancelada.', 'warn');
+      return;
+    }
     if (result?.success) {
       setTransferBusy(false);
       await refreshTransferList({ force: true });
-      setTransferHint(msg);
+      setTransferHint(msg, 'ok');
       return;
     }
-    setTransferHint(msg);
+    setTransferHint(msg, 'error');
   } catch (err) {
-    setTransferHint(err?.message || 'Falha no envio.');
+    setTransferHint(err?.message || 'Falha no envio.', 'error');
   } finally {
+    transferCanceling = false;
     setTransferBusy(false);
   }
 }
@@ -2123,32 +2224,47 @@ async function pushToDevice(kind = 'files') {
 async function pullFromDevice() {
   if (transferBusy) return;
   if (!transferSelected) {
-    setTransferHint('Selecione um item na lista para baixar.');
+    setTransferHint('Seleccione um item na lista para baixar.', 'warn');
     return;
   }
-  setTransferBusy(true, 'A escolher pasta no PC…');
+  const itemName = transferSelected.name;
+  const isDir = !!transferSelected.isDir;
+  setTransferBusy(true, 'Escolha a pasta de destino no PC…');
   try {
     const dest = await window.api.transferChooseSaveDir();
     if (!dest?.success) {
-      setTransferHint('Download cancelado.');
+      setTransferHint('Seleção cancelada — nada foi baixado.');
       return;
     }
-    setTransferHint(transferSelected.isDir ? 'A baixar pasta…' : 'A baixar…');
+    setTransferProgress({
+      active: true,
+      status: 'running',
+      phase: 'pull',
+      indeterminate: true,
+      percent: 0,
+      name: itemName,
+      canCancel: true,
+      label: isDir ? `A baixar pasta: ${itemName}` : `A baixar: ${itemName}`,
+    });
+    setTransferHint(`A guardar no PC: ${dest.dir}`);
     const result = await window.api.transferPull({
       remotePath: transferSelected.path,
       localDir: dest.dir,
     });
-    if (result?.success) {
-      setTransferHint(result.message || `Baixado → ${dest.dir}`);
+    if (result?.canceled) {
+      setTransferHint(result.message || 'Transferência cancelada.', 'warn');
+    } else if (result?.success) {
+      setTransferHint(result.message || `Baixado → ${dest.dir}`, 'ok');
       if (window.api.openPath) {
         await window.api.openPath(dest.dir);
       }
     } else {
-      setTransferHint(result?.message || 'Falha no download.');
+      setTransferHint(result?.message || 'Falha no download.', 'error');
     }
   } catch (err) {
-    setTransferHint(err?.message || 'Falha no download.');
+    setTransferHint(err?.message || 'Falha no download.', 'error');
   } finally {
+    transferCanceling = false;
     setTransferBusy(false);
   }
 }
@@ -2186,6 +2302,13 @@ if (els.btnTransferPushFolder) {
 if (els.btnTransferPull) {
   els.btnTransferPull.addEventListener('click', () => pullFromDevice());
 }
+if (els.btnTransferCancel) {
+  els.btnTransferCancel.hidden = true;
+  els.btnTransferCancel.disabled = true;
+  els.btnTransferCancel.addEventListener('click', () => {
+    cancelTransfer();
+  });
+}
 if (els.transferCats) {
   els.transferCats.querySelectorAll('[data-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2196,14 +2319,22 @@ if (els.transferCats) {
     });
   });
 }
-if (els.transferViews) {
-  els.transferViews.querySelectorAll('[data-view]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (transferBusy) return;
-      setTransferViewMode(btn.getAttribute('data-view') || 'list');
-    });
+if (window.api.onTransferProgress) {
+  window.api.onTransferProgress((data) => {
+    if (!data || data.active === false) {
+      const wasCanceled = !!(data?.canceled || transferCanceling);
+      transferCanceling = false;
+      hideTransferProgress();
+      if (wasCanceled) setTransferHint('Transferência cancelada.', 'warn');
+      return;
+    }
+    if (transferCanceling && data.status !== 'canceling') return;
+    setTransferProgress(data);
+    // Hint mostra destino/contexto; a barra mostra o ficheiro actual.
+    if (data.etaLabel && !transferCanceling) {
+      // mantém o hint de destino; ETA fica na barra
+    }
   });
-  syncTransferViewButtons();
 }
 
 syncTransferNav();

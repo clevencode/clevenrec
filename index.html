@@ -49,17 +49,17 @@
       height: 100%;
       width: 100%;
       display: flex;
-      justify-content: center;
+      justify-content: stretch;
       align-items: stretch;
       gap: 14px;
       box-sizing: border-box;
-      padding: 0 10px;
+      padding: 14px;
     }
 
     .app {
-      width: 100%;
-      max-width: 480px;
-      flex-shrink: 0;
+      flex: 1 1 42%;
+      min-width: 360px;
+      max-width: none;
       height: 100%;
       display: flex;
       flex-direction: column;
@@ -67,17 +67,19 @@
       gap: 14px;
       overflow: hidden;
       position: relative;
+      border-radius: 18px;
       background:
         linear-gradient(165deg, #2c333e 0%, #1a1e25 42%, #14171d 100%);
       box-shadow:
         inset 0 1px 0 rgba(255,255,255,0.12),
-        inset 0 -2px 6px rgba(0,0,0,0.45);
+        inset 0 -2px 6px rgba(0,0,0,0.45),
+        0 12px 36px rgba(0,0,0,0.5);
     }
 
     .transfer-panel {
-      width: 100%;
-      max-width: 380px;
-      flex-shrink: 0;
+      flex: 1 1 58%;
+      min-width: 320px;
+      max-width: none;
       height: 100%;
       display: flex;
       flex-direction: column;
@@ -85,11 +87,13 @@
       gap: 12px;
       overflow: hidden;
       position: relative;
+      border-radius: 18px;
       background:
         linear-gradient(165deg, #2c333e 0%, #1a1e25 42%, #14171d 100%);
       box-shadow:
         inset 0 1px 0 rgba(255,255,255,0.12),
-        inset 0 -2px 6px rgba(0,0,0,0.45);
+        inset 0 -2px 6px rgba(0,0,0,0.45),
+        0 12px 36px rgba(0,0,0,0.5);
     }
 
     .transfer-panel::before {
@@ -123,28 +127,21 @@
     }
 
     @media (min-width: 520px) {
-      .shell { padding: 14px 10px; }
-      .app,
-      .transfer-panel {
-        border-radius: 18px;
-        box-shadow:
-          inset 0 1px 0 rgba(255,255,255,0.12),
-          inset 0 -2px 6px rgba(0,0,0,0.45),
-          0 12px 36px rgba(0,0,0,0.5);
-      }
+      .shell { padding: 14px; }
     }
 
     @media (max-width: 860px) {
       .shell {
         flex-direction: column;
         overflow: auto;
-        align-items: center;
+        align-items: stretch;
       }
       .app,
       .transfer-panel {
         height: auto;
-        min-height: min(820px, 100%);
-        max-width: 480px;
+        min-height: min(720px, 100%);
+        min-width: 0;
+        flex: 1 1 auto;
       }
     }
 
@@ -1439,18 +1436,6 @@
       display: none;
     }
 
-    .transfer-toolbar {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 8px;
-      margin-bottom: 8px;
-    }
-
-    .transfer-toolbar .card-title {
-      display: none;
-    }
-
     .transfer-roots {
       display: flex;
       flex-wrap: wrap;
@@ -1480,31 +1465,6 @@
     .transfer-roots .btn-ghost:disabled {
       opacity: 0.35;
       cursor: not-allowed;
-    }
-
-    .transfer-views {
-      display: inline-flex;
-      gap: 4px;
-      flex-shrink: 0;
-    }
-
-    .transfer-views .btn-ghost {
-      padding: 0 10px;
-      height: 30px;
-      font-size: 10px;
-      opacity: 0.72;
-      min-width: 52px;
-    }
-
-    .transfer-views .btn-ghost.is-active {
-      opacity: 1;
-      color: #042218;
-      background:
-        linear-gradient(180deg, #3de8ab 0%, #1fba84 100%);
-      border-color: rgba(0,0,0,0.35);
-      box-shadow:
-        0 1px 0 rgba(255,255,255,0.25),
-        0 2px 0 #0a4a35;
     }
 
     .transfer-cats {
@@ -1609,65 +1569,6 @@
       flex-shrink: 0;
     }
 
-    /* Grade: mosaico tipo gerenciador de arquivos */
-    .transfer-list.is-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-      gap: 8px;
-      align-content: start;
-      padding: 8px;
-      max-height: 340px;
-    }
-
-    .transfer-list.is-grid li.xfer-section {
-      grid-column: 1 / -1;
-      padding: 8px 4px 0;
-    }
-
-    .transfer-list.is-grid li:not(.xfer-section):not(.transfer-empty) {
-      flex-direction: column;
-      align-items: stretch;
-      justify-content: flex-start;
-      gap: 6px;
-      padding: 10px 8px;
-      min-height: 92px;
-      text-align: center;
-      border: 1px solid rgba(255,255,255,0.04);
-      background: rgba(0,0,0,0.18);
-    }
-
-    .transfer-list.is-grid li:not(.xfer-section):not(.transfer-empty):hover,
-    .transfer-list.is-grid li.is-selected {
-      border-color: rgba(47, 211, 154, 0.35);
-    }
-
-    .transfer-list.is-grid .xfer-icon {
-      width: auto;
-      font-size: 22px;
-      line-height: 1;
-      opacity: 0.95;
-    }
-
-    .transfer-list.is-grid .xfer-name {
-      white-space: normal;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
-      word-break: break-word;
-      font-size: 11px;
-      line-height: 1.25;
-    }
-
-    .transfer-list.is-grid .xfer-meta {
-      font-size: 9px;
-      line-height: 1.2;
-    }
-
-    .transfer-list.is-grid .transfer-empty {
-      grid-column: 1 / -1;
-    }
-
     .transfer-actions {
       display: flex;
       flex-direction: column;
@@ -1706,11 +1607,133 @@
       font-size: 11px;
     }
 
+    .transfer-progress {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(0, 0, 0, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .transfer-progress.is-visible {
+      display: flex;
+    }
+
+    .transfer-progress.is-canceling {
+      border-color: rgba(255, 180, 90, 0.35);
+    }
+
+    .transfer-progress.is-canceling .transfer-progress-bar {
+      background: linear-gradient(90deg, #c48a3a 0%, #e0a04a 100%);
+    }
+
+    .transfer-progress.is-done .transfer-progress-pct {
+      color: var(--accent);
+    }
+
+    .transfer-progress-meta {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .transfer-progress-label {
+      color: var(--text);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .transfer-progress-pct {
+      font-family: 'Share Tech Mono', monospace;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .transfer-progress-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 2px;
+    }
+
+    .transfer-progress-eta {
+      font-size: 11px;
+      color: var(--muted);
+      min-height: 1.2em;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .transfer-progress-cancel {
+      flex-shrink: 0;
+      height: 30px;
+      padding: 0 12px;
+      font-size: 11px;
+    }
+
+    .transfer-progress-cancel:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .transfer-progress-track {
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .transfer-progress-bar {
+      display: block;
+      height: 100%;
+      width: 0%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, #2bb889 0%, var(--accent) 100%);
+      transition: width 0.15s ease;
+    }
+
+    .transfer-progress.is-indeterminate .transfer-progress-bar {
+      width: 36% !important;
+      animation: transfer-progress-slide 1.1s ease-in-out infinite;
+    }
+
+    .transfer-progress.is-canceling.is-indeterminate .transfer-progress-bar {
+      animation-duration: 0.85s;
+    }
+
+    @keyframes transfer-progress-slide {
+      0% { transform: translateX(-120%); }
+      100% { transform: translateX(320%); }
+    }
+
     .transfer-hint {
       font-size: 11px;
       color: var(--muted);
       line-height: 1.4;
       min-height: 32px;
+    }
+
+    .transfer-hint.is-ok {
+      color: var(--accent);
+    }
+
+    .transfer-hint.is-warn {
+      color: var(--warn, #f0c14b);
+    }
+
+    .transfer-hint.is-error {
+      color: #ff8d8d;
     }
 
     .transfer-empty {
@@ -1961,17 +1984,11 @@
           <button class="btn-ghost is-active" type="button" data-root="download" aria-pressed="true">Download</button>
           <button class="btn-ghost" type="button" data-root="sd" aria-pressed="false" disabled title="Sem cartão SD detectado">Cartão SD</button>
         </div>
-        <div class="transfer-path" title="Pasta actual = destino do envio">
+        <div class="transfer-path" title="Pasta aberta = destino do envio">
           <input type="hidden" id="transferPath" value="/sdcard/Download">
           <div class="transfer-crumb" id="transferCrumb" aria-live="polite">Download</div>
           <button class="btn-ghost" id="btnTransferUp" type="button" title="Pasta acima" disabled>↑</button>
           <button class="btn-ghost" id="btnTransferRefresh" type="button">Atualizar</button>
-        </div>
-        <div class="transfer-toolbar">
-          <div class="transfer-views" id="transferViews" role="group" aria-label="Modo de visualização">
-            <button class="btn-ghost is-active" type="button" data-view="list" title="Lista" aria-pressed="true">Lista</button>
-            <button class="btn-ghost" type="button" data-view="grid" title="Grade" aria-pressed="false">Grade</button>
-          </div>
         </div>
         <div class="transfer-preview transfer-preview-empty" id="transferPreview" aria-live="polite">
           <div class="transfer-preview-head">
@@ -2006,19 +2023,33 @@
       </div>
     </div>
 
+    <div class="transfer-progress" id="transferProgress" aria-hidden="true" aria-live="polite">
+      <div class="transfer-progress-meta">
+        <span class="transfer-progress-label" id="transferProgressLabel">A transferir…</span>
+        <span class="transfer-progress-pct" id="transferProgressPct">0%</span>
+      </div>
+      <div class="transfer-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="transferProgressTrack">
+        <span class="transfer-progress-bar" id="transferProgressBar"></span>
+      </div>
+      <div class="transfer-progress-foot">
+        <span class="transfer-progress-eta" id="transferProgressEta"></span>
+        <button class="btn-ghost transfer-progress-cancel" id="btnTransferCancel" type="button" title="Interrompe o envio ou download" hidden disabled>Cancelar</button>
+      </div>
+    </div>
+
     <div class="transfer-actions">
       <p class="transfer-actions-label">PC → celular</p>
       <div class="transfer-actions-group is-push">
-        <button class="btn-ghost" id="btnTransferPushFiles" type="button" title="Envia para a pasta aberta">Enviar arquivos</button>
-        <button class="btn-ghost" id="btnTransferPushFolder" type="button" title="Envia pasta (com subpastas) para a pasta aberta">Enviar pasta</button>
+        <button class="btn-ghost" id="btnTransferPushFiles" type="button" title="Envia ficheiros do PC para a pasta aberta">Enviar arquivos</button>
+        <button class="btn-ghost" id="btnTransferPushFolder" type="button" title="Envia uma pasta (com subpastas) para a pasta aberta">Enviar pasta</button>
       </div>
       <p class="transfer-actions-label">Celular → PC</p>
       <div class="transfer-actions-group is-pull">
-        <button class="btn-ghost" id="btnTransferPull" type="button" disabled title="Selecione um item na lista">Baixar</button>
+        <button class="btn-ghost" id="btnTransferPull" type="button" disabled title="Baixa o item seleccionado para o PC">Baixar</button>
       </div>
     </div>
     <div class="transfer-hint" id="transferHint">
-      Pasta actual = destino do envio
+      Envio vai para a pasta aberta · Baixar usa o item seleccionado
     </div>
   </aside>
   </div>
