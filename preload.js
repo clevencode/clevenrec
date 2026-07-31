@@ -25,6 +25,11 @@ contextBridge.exposeInMainWorld('api', {
   transferPull: (payload) => ipcRenderer.invoke('transfer-pull', payload),
   transferCancel: () => ipcRenderer.invoke('transfer-cancel'),
   transferPreview: (payload) => ipcRenderer.invoke('transfer-preview', payload),
+  pcRoots: () => ipcRenderer.invoke('pc-roots'),
+  pcList: (payload) => ipcRenderer.invoke('pc-list', payload),
+  pcPreview: (payload) => ipcRenderer.invoke('pc-preview', payload),
+  getMediaServerInfo: () => ipcRenderer.invoke('get-media-server-info'),
+  openMediaServer: () => ipcRenderer.invoke('open-media-server'),
   openPath: (target) => ipcRenderer.invoke('open-path', target),
 
   onRecordingStarted: (callback) => ipcRenderer.on('recording-started', (event, data) => callback(data)),

@@ -27,7 +27,18 @@
     }
     h1 { font-size: 26px; letter-spacing: -0.04em; }
     h1 span { color: var(--accent); }
-    .sub { color: var(--muted); font-size: 13px; margin: 4px 0 18px; }
+    .sub { color: var(--muted); font-size: 13px; margin: 4px 0 14px; }
+    .app-tabs {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px;
+    }
+    .app-tabs button {
+      border: 1px solid var(--line); background: var(--card); color: var(--muted);
+      padding: 12px; border-radius: 12px; font: inherit; font-weight: 700; font-size: 14px;
+    }
+    .app-tabs button.active {
+      color: #062319; background: var(--accent); border-color: transparent;
+    }
+    .panel[hidden] { display: none !important; }
     .status {
       display: inline-flex; align-items: center; gap: 8px;
       padding: 8px 12px; border-radius: 999px;
@@ -154,12 +165,78 @@
     .phone-mic-row input { width: 16px; height: 16px; accent-color: var(--accent); }
     .btn:disabled { opacity: .5; }
     .err { color: #ff8d8d; font-size: 13px; margin-top: 8px; }
+
+    /* —— Arquivos PC —— */
+    .files-roots {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;
+    }
+    .files-roots button {
+      border: 1px solid var(--line); background: #1a2030; color: var(--muted);
+      padding: 10px 12px; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 650;
+    }
+    .files-roots button.active {
+      color: #062319; background: var(--accent); border-color: transparent;
+    }
+    .files-nav {
+      display: flex; align-items: center; gap: 8px; margin-bottom: 10px;
+    }
+    .files-nav .btn-ghost {
+      border: 1px solid var(--line); background: var(--card); color: var(--text);
+      width: auto; padding: 10px 12px; border-radius: 10px; font-size: 13px; margin: 0;
+    }
+    .files-crumb {
+      flex: 1; min-width: 0; font-size: 12px; color: var(--muted);
+      word-break: break-word; line-height: 1.35;
+    }
+    .files-list {
+      list-style: none; display: flex; flex-direction: column; gap: 6px;
+      max-height: 42vh; overflow: auto; margin-bottom: 12px;
+    }
+    .files-list li {
+      display: flex; align-items: center; gap: 10px;
+      padding: 12px; border-radius: 12px; border: 1px solid var(--line);
+      background: #1a2030; cursor: pointer;
+    }
+    .files-list li.is-selected {
+      border-color: rgba(61,222,168,.45); background: rgba(61,222,168,.1);
+    }
+    .files-list .fi { width: 22px; text-align: center; color: var(--accent); font-size: 14px; }
+    .files-list .fn { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; word-break: break-word; }
+    .files-list .fm { font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .files-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 13px; }
+    .files-preview {
+      border: 1px solid var(--line); border-radius: 14px; background: #0a0c10;
+      padding: 12px; min-height: 160px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .files-preview-name { font-size: 14px; font-weight: 700; word-break: break-word; }
+    .files-preview-info { font-size: 12px; color: var(--muted); }
+    .files-preview-stage {
+      flex: 1; display: flex; align-items: center; justify-content: center;
+      min-height: 140px;
+    }
+    .files-preview-stage img,
+    .files-preview-stage video { max-width: 100%; max-height: 48vh; border-radius: 10px; }
+    .files-preview-stage audio { width: 100%; }
+    .files-preview-stage iframe {
+      width: 100%; height: 48vh; border: 0; border-radius: 10px; background: #111;
+    }
+    .files-preview-stage pre {
+      width: 100%; max-height: 40vh; overflow: auto; white-space: pre-wrap;
+      font-size: 12px; margin: 0; color: var(--text);
+    }
+    .files-preview a { color: var(--accent); }
   </style>
 </head>
 <body>
   <h1>Cleven<span>Rec</span></h1>
-  <div class="sub">Controle remoto · mesmo Wi‑Fi do PC</div>
+  <div class="sub">Controlo remoto · Arquivos do PC · mesmo Wi‑Fi</div>
 
+  <div class="app-tabs" role="tablist" aria-label="Secção">
+    <button type="button" id="tabControl" class="active" role="tab" aria-selected="true">Controlo</button>
+    <button type="button" id="tabFiles" role="tab" aria-selected="false">Arquivos PC</button>
+  </div>
+
+  <div id="panelControl" class="panel" role="tabpanel">
   <div class="status" id="status"><span class="dot"></span><span id="statusText">Conectando…</span><span class="timer" id="recordTimer" hidden>00:00:00</span></div>
 
   <div class="modes">
@@ -263,6 +340,28 @@
     <button class="btn btn-stop" id="btnStop" type="button">Encerrar</button>
   </div>
   <div class="err" id="err"></div>
+  </div>
+
+  <div id="panelFiles" class="panel" role="tabpanel" hidden>
+    <div class="card">
+      <div class="label">Pastas do PC</div>
+      <div class="card-hint">Gravações, Downloads, Vídeos e Imagens — só pastas permitidas.</div>
+      <div class="files-roots" id="filesRoots"></div>
+      <div class="files-nav">
+        <button type="button" class="btn btn-ghost" id="filesUp" disabled>↑</button>
+        <button type="button" class="btn btn-ghost" id="filesRefresh">Atualizar</button>
+        <div class="files-crumb" id="filesCrumb">—</div>
+      </div>
+      <ul class="files-list" id="filesList" aria-label="Ficheiros do PC"></ul>
+      <div class="files-preview" id="filesPreview">
+        <div class="files-preview-name" id="filesPreviewName">Nenhum item</div>
+        <div class="files-preview-info" id="filesPreviewInfo">Toque num ficheiro para pré-visualizar</div>
+        <div class="files-preview-stage" id="filesPreviewStage">
+          <span style="color:var(--muted);font-size:13px">Preview</span>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script>
     let mode = 'capture';
@@ -853,6 +952,187 @@
     syncObs();
     refresh();
     setInterval(refresh, 2500);
+
+    // —— Arquivos do PC ——
+    let filesRoots = [];
+    let filesCurrent = '';
+    let filesParent = null;
+    let filesSelected = null;
+
+    function formatBytes(n) {
+      if (n == null || Number.isNaN(n)) return '';
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+
+    function filesIcon(entry) {
+      if (entry.isDir) return '▸';
+      if (entry.kind === 'image') return '▣';
+      if (entry.kind === 'video') return '▶';
+      if (entry.kind === 'audio') return '♫';
+      if (entry.kind === 'pdf') return '▤';
+      return '·';
+    }
+
+    function setAppTab(tab) {
+      const isFiles = tab === 'files';
+      $('tabControl').classList.toggle('active', !isFiles);
+      $('tabFiles').classList.toggle('active', isFiles);
+      $('tabControl').setAttribute('aria-selected', !isFiles ? 'true' : 'false');
+      $('tabFiles').setAttribute('aria-selected', isFiles ? 'true' : 'false');
+      $('panelControl').hidden = isFiles;
+      $('panelFiles').hidden = !isFiles;
+      if (isFiles) loadFilesRoots();
+    }
+
+    $('tabControl').onclick = () => setAppTab('control');
+    $('tabFiles').onclick = () => setAppTab('files');
+
+    function clearFilesPreview(title = 'Nenhum item', info = 'Toque num ficheiro para pré-visualizar') {
+      filesSelected = null;
+      $('filesPreviewName').textContent = title;
+      $('filesPreviewInfo').textContent = info;
+      $('filesPreviewStage').innerHTML = '<span style="color:var(--muted);font-size:13px">Preview</span>';
+    }
+
+    function showFilesPreview(entry) {
+      filesSelected = entry;
+      const url = '/media?path=' + encodeURIComponent(entry.path);
+      $('filesPreviewName').textContent = entry.name;
+      $('filesPreviewInfo').textContent = [
+        entry.kind || (entry.isDir ? 'pasta' : 'ficheiro'),
+        formatBytes(entry.size),
+      ].filter(Boolean).join(' · ');
+      const stage = $('filesPreviewStage');
+      if (entry.kind === 'image') {
+        stage.innerHTML = '<img alt=""/>';
+        stage.querySelector('img').src = url;
+      } else if (entry.kind === 'video') {
+        stage.innerHTML = '<video controls playsinline></video>';
+        stage.querySelector('video').src = url;
+      } else if (entry.kind === 'audio') {
+        stage.innerHTML = '<audio controls></audio>';
+        stage.querySelector('audio').src = url;
+      } else if (entry.kind === 'pdf') {
+        stage.innerHTML = '<iframe title="PDF"></iframe>';
+        stage.querySelector('iframe').src = url;
+      } else if (entry.kind === 'text') {
+        stage.innerHTML = '<pre></pre>';
+        fetch(url).then((r) => r.text()).then((t) => {
+          stage.querySelector('pre').textContent = t.slice(0, 200000);
+        }).catch(() => {
+          stage.innerHTML = '<span style="color:var(--muted)">Falha ao ler texto</span>';
+        });
+      } else {
+        stage.innerHTML = `<span style="color:var(--muted);font-size:13px">Sem preview. <a href="${url}" download>Descarregar</a></span>`;
+      }
+    }
+
+    function renderFilesList(entries) {
+      const box = $('filesList');
+      box.innerHTML = '';
+      if (!entries.length) {
+        box.innerHTML = '<li class="files-empty" style="cursor:default">Pasta vazia</li>';
+        return;
+      }
+      entries.forEach((entry) => {
+        const li = document.createElement('li');
+        li.innerHTML = `
+          <span class="fi" aria-hidden="true">${filesIcon(entry)}</span>
+          <span class="fn"></span>
+          <span class="fm"></span>
+        `;
+        li.querySelector('.fn').textContent = entry.name;
+        li.querySelector('.fm').textContent = entry.isDir ? 'pasta' : (formatBytes(entry.size) || entry.kind || '');
+        if (filesSelected?.path === entry.path) li.classList.add('is-selected');
+        li.onclick = () => {
+          if (entry.isDir) {
+            openFilesDir(entry.path);
+            return;
+          }
+          box.querySelectorAll('li').forEach((n) => n.classList.remove('is-selected'));
+          li.classList.add('is-selected');
+          showFilesPreview(entry);
+        };
+        box.appendChild(li);
+      });
+    }
+
+    async function openFilesDir(dirPath) {
+      $('filesCrumb').textContent = 'A carregar…';
+      try {
+        const data = await api('/api/files/list?path=' + encodeURIComponent(dirPath));
+        if (!data.success) {
+          $('filesCrumb').textContent = data.message || 'Erro';
+          $('filesList').innerHTML = `<li class="files-empty">${data.message || 'Falha'}</li>`;
+          return;
+        }
+        filesCurrent = data.path;
+        filesParent = data.parent || null;
+        $('filesUp').disabled = !filesParent;
+        const root = filesRoots.find((r) => {
+          const base = String(r.path || '').replace(/[\\/]+$/, '').toLowerCase();
+          const cur = String(data.path || '').replace(/[\\/]+$/, '').toLowerCase();
+          return cur === base || cur.startsWith(base + '\\') || cur.startsWith(base + '/');
+        });
+        if (root) {
+          const base = String(root.path).replace(/[\\/]+$/, '');
+          const rest = String(data.path).slice(base.length).replace(/^[\\/]+/, '');
+          $('filesCrumb').textContent = rest
+            ? `${root.label} / ${rest.split(/[\\/]/).join(' / ')}`
+            : root.label;
+          $('filesRoots').querySelectorAll('button').forEach((b) => {
+            b.classList.toggle('active', b.dataset.id === root.id);
+          });
+        } else {
+          $('filesCrumb').textContent = data.path;
+        }
+        clearFilesPreview();
+        renderFilesList(data.entries || []);
+      } catch (e) {
+        $('filesCrumb').textContent = 'Sem ligação';
+        $('filesList').innerHTML = '<li class="files-empty">Sem conexão com o PC</li>';
+      }
+    }
+
+    async function loadFilesRoots() {
+      try {
+        const data = await api('/api/files/roots');
+        filesRoots = data.roots || [];
+        const box = $('filesRoots');
+        box.innerHTML = '';
+        if (!filesRoots.length) {
+          box.innerHTML = '<span class="files-empty">Nenhuma pasta disponível</span>';
+          clearFilesPreview('Indisponível', 'Reinicie o ClevenRec no PC');
+          return;
+        }
+        filesRoots.forEach((root, i) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.id = root.id;
+          btn.textContent = root.label;
+          if (i === 0 && !filesCurrent) btn.classList.add('active');
+          btn.onclick = () => openFilesDir(root.path);
+          box.appendChild(btn);
+        });
+        if (filesCurrent) openFilesDir(filesCurrent);
+        else openFilesDir(filesRoots[0].path);
+      } catch (e) {
+        $('filesRoots').innerHTML = '<span class="files-empty">Sem conexão</span>';
+      }
+    }
+
+    $('filesUp').onclick = () => {
+      if (filesParent) openFilesDir(filesParent);
+    };
+    $('filesRefresh').onclick = () => {
+      if (filesCurrent) openFilesDir(filesCurrent);
+      else loadFilesRoots();
+    };
+
+    if (location.hash === '#files') setAppTab('files');
   </script>
 </body>
 </html>

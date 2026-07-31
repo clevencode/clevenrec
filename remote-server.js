@@ -3,6 +3,11 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { URL } = require('url');
+const {
+  resolveUnderRoots,
+  listDir,
+  sendFile,
+} = require('./media-server');
 
 const REMOTE_PORT = 8787;
 
@@ -35,7 +40,7 @@ function sendJson(res, status, data) {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type,Range',
   });
   res.end(body);
 }
@@ -62,6 +67,11 @@ function readBody(req) {
   });
 }
 
+function listPcRoots(getRoots) {
+  const roots = (typeof getRoots === 'function' ? getRoots() : []) || [];
+  return roots.filter((r) => r && r.path && fs.existsSync(r.path));
+}
+
 function startRemoteServer(handlers) {
   const mobileHtmlPath = path.join(__dirname, 'mobile.html');
   let mobileHtmlCache = null;
@@ -86,7 +96,7 @@ function startRemoteServer(handlers) {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Allow-Headers': 'Content-Type,Range',
       });
       return res.end();
     }
@@ -141,6 +151,59 @@ function startRemoteServer(handlers) {
       if (req.method === 'POST' && url.pathname === '/api/stop') {
         const result = await handlers.stop();
         return sendJson(res, result.success ? 200 : 400, result);
+      }
+
+      // —— Ficheiros do PC (mesmo Wi‑Fi, no telemóvel) ——
+      if (req.method === 'GET' && url.pathname === '/api/files/roots') {
+        if (!handlers.getPcRoots) {
+          return sendJson(res, 501, { success: false, message: 'Arquivos do PC indisponíveis' });
+        }
+        return sendJson(res, 200, {
+          success: true,
+          roots: listPcRoots(handlers.getPcRoots),
+        });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/files/list') {
+        if (!handlers.getPcRoots) {
+          return sendJson(res, 501, { success: false, message: 'Arquivos do PC indisponíveis' });
+        }
+        const roots = listPcRoots(handlers.getPcRoots);
+        const raw = url.searchParams.get('path') || roots[0]?.path || '';
+        const resolved = resolveUnderRoots(raw, roots);
+        if (!resolved) return sendJson(res, 403, { success: false, message: 'Caminho não permitido.' });
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+          return sendJson(res, 400, { success: false, message: 'Pasta inválida.' });
+        }
+        const entries = listDir(resolved);
+        const parentDir = path.dirname(resolved);
+        const parentAllowed = resolveUnderRoots(parentDir, roots);
+        let parent = null;
+        if (parentAllowed && parentAllowed !== resolved) {
+          const isRootExact = roots.some((r) => path.resolve(r.path) === resolved);
+          if (!isRootExact) parent = parentAllowed;
+        }
+        return sendJson(res, 200, {
+          success: true,
+          path: resolved,
+          parent,
+          entries,
+        });
+      }
+
+      if (req.method === 'GET' && url.pathname === '/media') {
+        if (!handlers.getPcRoots) {
+          res.writeHead(501);
+          return res.end('Arquivos do PC indisponíveis');
+        }
+        const roots = listPcRoots(handlers.getPcRoots);
+        const raw = url.searchParams.get('path') || '';
+        const resolved = resolveUnderRoots(raw, roots);
+        if (!resolved) {
+          res.writeHead(403);
+          return res.end('Forbidden');
+        }
+        return sendFile(req, res, resolved);
       }
 
       sendJson(res, 404, { success: false, message: 'Not found' });

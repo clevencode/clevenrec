@@ -33,6 +33,7 @@
       "preload.js",
       "renderer.js",
       "remote-server.js",
+      "media-server.js",
       "win-window.ps1",
       "index.html",
       "mobile.html",

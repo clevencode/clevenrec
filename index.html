@@ -1078,6 +1078,64 @@
       margin-bottom: 10px;
     }
 
+    .transfer-server-qr {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 10px;
+      padding: 10px;
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.08);
+      background: rgba(0,0,0,0.22);
+    }
+
+    .transfer-server-qr[hidden] {
+      display: none !important;
+    }
+
+    .transfer-server-qr img {
+      width: 96px;
+      height: 96px;
+      border-radius: 8px;
+      background: #fff;
+      flex-shrink: 0;
+    }
+
+    .transfer-server-qr-meta {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .transfer-server-qr-title {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .transfer-server-qr-url {
+      font-family: 'Share Tech Mono', monospace;
+      font-size: 11px;
+      color: var(--accent);
+      word-break: break-all;
+      margin-bottom: 6px;
+    }
+
+    .transfer-server-qr-help {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.35;
+      margin-bottom: 8px;
+    }
+
+    .transfer-server-qr .btn-ghost {
+      height: 30px;
+      padding: 0 10px;
+      font-size: 10px;
+    }
+
     .card-hint {
       font-size: 11px;
       color: var(--muted);
@@ -1436,6 +1494,7 @@
       display: none;
     }
 
+    .transfer-source,
     .transfer-roots {
       display: flex;
       flex-wrap: wrap;
@@ -1443,6 +1502,7 @@
       margin-bottom: 8px;
     }
 
+    .transfer-source .btn-ghost,
     .transfer-roots .btn-ghost {
       padding: 0 10px;
       height: 30px;
@@ -1451,6 +1511,7 @@
       min-width: 72px;
     }
 
+    .transfer-source .btn-ghost.is-active,
     .transfer-roots .btn-ghost.is-active {
       opacity: 1;
       color: #042218;
@@ -1462,6 +1523,7 @@
         0 2px 0 #0a4a35;
     }
 
+    .transfer-source .btn-ghost:disabled,
     .transfer-roots .btn-ghost:disabled {
       opacity: 0.35;
       cursor: not-allowed;
@@ -1595,6 +1657,22 @@
       color: var(--muted);
       opacity: 0.85;
       margin: 0;
+    }
+
+    .transfer-panel.is-pc-source .transfer-actions-group.is-push,
+    .transfer-panel.is-pc-source .transfer-actions > .transfer-actions-label {
+      display: none;
+    }
+
+    .transfer-panel.is-pc-source .transfer-actions::before {
+      content: 'PC · abrir no Explorador';
+      display: block;
+      font-size: 10px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      opacity: 0.85;
+      margin: 0 0 6px;
     }
 
     .transfer-actions .btn-ghost {
@@ -1911,15 +1989,15 @@
         <input type="checkbox" id="turnScreenOff" hidden>
       </div>
 
-      <details class="remote-details" id="remoteCard">
-        <summary>Controle remoto (QR)</summary>
+      <details class="remote-details" id="remoteCard" open>
+        <summary>Servidor no telemóvel (QR)</summary>
         <div class="remote-body">
           <div class="remote-box">
-            <img id="remoteQr" alt="QR Code" width="112" height="112">
+            <img id="remoteQr" alt="QR Code do servidor" width="112" height="112">
             <div class="remote-meta">
               <div class="remote-url" id="remoteUrl">Iniciando servidor…</div>
               <div class="remote-help">
-                Mesmo Wi‑Fi do PC. Escaneie o QR para Start/Stop remoto.
+                Mesmo Wi‑Fi do PC. Escaneie o QR: Controlo + Arquivos do PC.
               </div>
               <button class="btn-ghost" id="btnCopyRemote" type="button">Copiar link</button>
             </div>
@@ -1979,8 +2057,22 @@
     </div>
 
     <div class="transfer-body">
-      <div class="card" style="flex:1; min-height:0; display:flex; flex-direction:column;" aria-label="Arquivos do celular">
-        <div class="transfer-roots" id="transferRoots" role="tablist" aria-label="Origem no celular">
+      <div class="card" style="flex:1; min-height:0; display:flex; flex-direction:column;" aria-label="Arquivos">
+        <div class="transfer-source" id="transferSource" role="tablist" aria-label="Origem">
+          <button class="btn-ghost is-active" type="button" data-source="phone" aria-pressed="true">Celular</button>
+          <button class="btn-ghost" type="button" data-source="pc" aria-pressed="false" title="Mídia do computador">PC</button>
+          <button class="btn-ghost" type="button" id="btnOpenMediaServer" title="Abre o servidor no browser" hidden>Servidor</button>
+        </div>
+        <div class="transfer-server-qr" id="transferServerQr" hidden>
+          <img id="transferServerQrImg" alt="QR do servidor" width="96" height="96">
+          <div class="transfer-server-qr-meta">
+            <div class="transfer-server-qr-title">Servidor (QR)</div>
+            <div class="transfer-server-qr-url" id="transferServerQrUrl">—</div>
+            <div class="transfer-server-qr-help">Mesmo Wi‑Fi · Controlo + Arquivos PC no telemóvel</div>
+            <button class="btn-ghost" type="button" id="btnCopyServerQr">Copiar link</button>
+          </div>
+        </div>
+        <div class="transfer-roots" id="transferRoots" role="tablist" aria-label="Pasta raiz">
           <button class="btn-ghost is-active" type="button" data-root="download" aria-pressed="true">Download</button>
           <button class="btn-ghost" type="button" data-root="sd" aria-pressed="false" disabled title="Sem cartão SD detectado">Cartão SD</button>
         </div>

@@ -6,6 +6,7 @@ const { spawn, exec, execFile, execFileSync } = require('child_process');
 const { OBSWebSocket } = require('obs-websocket-js');
 const { autoUpdater } = require('electron-updater');
 const { startRemoteServer } = require('./remote-server');
+const { startMediaServer } = require('./media-server');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -45,6 +46,7 @@ let sessionPauseGaps = []; // { startSec, durationSec }
 let pauseBeganAt = null;
 let pauseBeganVideoSec = null;
 let remoteInfo = { urls: [], primaryUrl: null, port: 8787 };
+let mediaServerInfo = { url: null, browseUrl: null, port: 8788 };
 let pathCache = null;
 const whichCache = new Map();
 const RELEASES_URL = 'https://github.com/clevencode/clevenrec/releases';
@@ -1744,6 +1746,7 @@ app.whenReady().then(async () => {
   try {
     remoteInfo = await startRemoteServer({
       getStatus: getStatusPayload,
+      getPcRoots: () => getPcMediaRoots(),
       saveSettings: (settings) => ({ success: true, settings: applySettings(settings) }),
       activateConnection: (body = {}) => safeIpc(
         () => {
@@ -1778,6 +1781,20 @@ app.whenReady().then(async () => {
   } catch (err) {
     console.error('Falha ao iniciar servidor remoto:', err.message);
   }
+
+  try {
+    const mediaStarted = await startMediaServer({
+      getRoots: () => getPcMediaRoots(),
+    });
+    mediaServerInfo = {
+      port: mediaStarted.port,
+      url: mediaStarted.url,
+      browseUrl: mediaStarted.browseUrl,
+    };
+    console.log('PC media server:', mediaServerInfo.browseUrl);
+  } catch (err) {
+    console.error('Falha ao iniciar servidor de mídia PC:', err.message);
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -1790,6 +1807,136 @@ app.on('window-all-closed', () => {
 ipcMain.handle('get-status', () => getStatusPayload());
 
 ipcMain.handle('get-remote-info', () => remoteInfo);
+
+ipcMain.handle('get-media-server-info', () => ({
+  ...mediaServerInfo,
+  roots: getPcMediaRoots(),
+  mobileUrl: remoteInfo.primaryUrl || null,
+  mobileFilesUrl: remoteInfo.primaryUrl
+    ? `${String(remoteInfo.primaryUrl).replace(/\/$/, '')}/#files`
+    : null,
+}));
+
+function getPcMediaRoots() {
+  ensureRuntimePaths();
+  const roots = [];
+  const pushRoot = (id, label, dir) => {
+    if (!dir) return;
+    try {
+      const resolved = path.resolve(dir);
+      if (!fs.existsSync(resolved)) {
+        try { fs.mkdirSync(resolved, { recursive: true }); } catch (_) { /* ignore */ }
+      }
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return;
+      if (roots.some((r) => path.resolve(r.path) === resolved)) return;
+      roots.push({ id, label, path: resolved });
+    } catch (_) { /* ignore */ }
+  };
+
+  pushRoot('recordings', 'Gravações', config.recordDir || resolveDefaultRecordDir());
+  try { pushRoot('downloads', 'Downloads', app.getPath('downloads')); } catch (_) { /* ignore */ }
+  try { pushRoot('videos', 'Vídeos', app.getPath('videos')); } catch (_) { /* ignore */ }
+  try { pushRoot('pictures', 'Imagens', app.getPath('pictures')); } catch (_) { /* ignore */ }
+  try { pushRoot('desktop', 'Ambiente de trabalho', app.getPath('desktop')); } catch (_) { /* ignore */ }
+  return roots;
+}
+
+function isPcPathAllowed(localPath) {
+  const { resolveUnderRoots } = require('./media-server');
+  return !!resolveUnderRoots(localPath, getPcMediaRoots());
+}
+
+ipcMain.handle('pc-roots', () => safeIpc(async () => ({
+  success: true,
+  roots: getPcMediaRoots(),
+  mediaServer: mediaServerInfo,
+}), 'Falha ao listar pastas do PC'));
+
+ipcMain.handle('pc-list', async (_event, payload = {}) => safeIpc(async () => {
+  const { listDir, resolveUnderRoots } = require('./media-server');
+  const roots = getPcMediaRoots();
+  const requested = payload.path || roots[0]?.path;
+  const resolved = resolveUnderRoots(requested, roots);
+  if (!resolved) return { success: false, message: 'Caminho do PC não permitido.' };
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    return { success: false, message: 'Pasta inválida.' };
+  }
+  const entries = listDir(resolved).map((e) => ({
+    name: e.name,
+    path: e.path,
+    isDir: e.isDir,
+    size: e.size,
+    permissions: e.isDir ? 'drwx' : '-rw-',
+    kind: e.kind,
+  }));
+  const parentDir = path.dirname(resolved);
+  const parent = resolveUnderRoots(parentDir, roots);
+  const isExactRoot = roots.some((r) => path.resolve(r.path) === resolved);
+  return {
+    success: true,
+    path: resolved,
+    parent: (!isExactRoot && parent && parent !== resolved) ? parent : null,
+    entries,
+    mediaServer: mediaServerInfo,
+  };
+}, 'Falha ao listar pasta do PC'));
+
+ipcMain.handle('pc-preview', async (_event, payload = {}) => safeIpc(async () => {
+  const localPath = payload.localPath || payload.path || '';
+  if (!isPcPathAllowed(localPath)) {
+    return { success: false, message: 'Caminho do PC não permitido.' };
+  }
+  if (!fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) {
+    return { success: false, message: 'Ficheiro inválido.' };
+  }
+  const baseName = path.basename(localPath);
+  const ext = (baseName.includes('.') ? baseName.split('.').pop() : '').toLowerCase();
+  const kind = resolvePreviewKind(ext);
+  if (!kind) {
+    return { success: false, unsupported: true, message: 'Preview indisponível para este tipo.' };
+  }
+  const limit = PREVIEW_LIMITS[kind];
+  const st = fs.statSync(localPath);
+  if (st.size > limit) {
+    return {
+      success: false,
+      tooLarge: true,
+      kind,
+      message: `Arquivo grande demais para preview (>${formatPreviewLimit(limit)}).`,
+    };
+  }
+  if (!mediaServerInfo?.url) {
+    return { success: false, message: 'Servidor de mídia PC indisponível.' };
+  }
+  const mime = PREVIEW_KINDS[kind].mime(ext);
+  const mediaUrl = `${mediaServerInfo.url}/media?path=${encodeURIComponent(path.resolve(localPath))}`;
+  const out = {
+    success: true,
+    kind,
+    mime,
+    localPath: path.resolve(localPath),
+    mediaUrl,
+    name: baseName,
+    size: st.size,
+    source: 'pc',
+  };
+  if (kind === 'image') {
+    out.dataUrl = `data:${mime};base64,${fs.readFileSync(localPath).toString('base64')}`;
+  } else if (kind === 'text') {
+    const { text, truncated } = readPreviewText(localPath);
+    out.text = text;
+    out.truncated = truncated;
+  }
+  return out;
+}, 'Falha no preview PC'));
+
+ipcMain.handle('open-media-server', async () => safeIpc(async () => {
+  if (!mediaServerInfo?.browseUrl) {
+    return { success: false, message: 'Servidor de mídia PC indisponível.' };
+  }
+  await shell.openExternal(mediaServerInfo.browseUrl);
+  return { success: true, url: mediaServerInfo.browseUrl };
+}, 'Falha ao abrir servidor de mídia'));
 
 ipcMain.handle('save-settings', (_event, settings) => {
   return { success: true, settings: applySettings(settings) };
