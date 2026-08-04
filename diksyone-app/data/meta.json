@@ -1,0 +1,29 @@
+{
+  "source": "C:\\Users\\Clevy\\Downloads\\diksyone-kreyol-vilsen-ipn.txt",
+  "count": 5612,
+  "pos": {
+    "n.": 3179,
+    "v.": 1068,
+    "a.": 564,
+    "n.fr.": 211,
+    "adv.": 200,
+    "np.": 143,
+    "kon.": 84,
+    "prep.": 72,
+    "pwo.": 44,
+    "fr.": 26,
+    "ono.": 13,
+    "det.": 7,
+    "entw.": 1
+  },
+  "sample": [
+    "ab",
+    "abajou",
+    "abako",
+    "abapri",
+    "abat",
+    "abdenwèl",
+    "abdomen",
+    "abe"
+  ]
+}

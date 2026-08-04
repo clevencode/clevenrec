@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ht">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c1a14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>Diksyonè Vilsen</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>Diksyonè <span>Vilsen</span></h1>
+      <p class="sub">Kreyòl · offline nan SD</p>
+    </div>
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="daily" aria-selected="true">Jodi a</button>
+      <button type="button" class="tab" data-tab="lexicon" aria-selected="false">Lexik</button>
+      <button type="button" class="tab" data-tab="search" aria-selected="false">Chèche</button>
+      <button type="button" class="tab" data-tab="favs" aria-selected="false">Favori</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="panel-daily" class="panel active">
+      <p class="label">Pawòl jodi a</p>
+      <article class="card daily" id="dailyCard">
+        <div class="lemma-row">
+          <h2 id="dailyLemma">…</h2>
+          <span class="pos" id="dailyPos"></span>
+        </div>
+        <p class="gloss" id="dailyGloss"></p>
+        <div class="actions">
+          <button type="button" class="btn" id="btnFavDaily">★ Favori</button>
+          <button type="button" class="btn ghost" id="btnOther">Lòt pawòl</button>
+        </div>
+      </article>
+      <p class="hint" id="dailyHint">Yon nouvo pawòl chak jou.</p>
+    </section>
+
+    <section id="panel-lexicon" class="panel">
+      <p class="label">Tout leksik la (alfabè kreyòl)</p>
+      <p class="hint" style="margin-top:0;margin-bottom:10px">a an b ch d e è en … — menm lòd ak nan dokiman an.</p>
+      <div class="letter-bar" id="letterBar" role="tablist" aria-label="Alfabè kreyòl"></div>
+      <p class="meta" id="lexMeta"></p>
+      <ul id="lexList" class="list lex-list" role="listbox"></ul>
+      <button type="button" class="btn ghost" id="btnLexMore" hidden>Chaje plis</button>
+    </section>
+
+    <section id="panel-search" class="panel">
+      <label class="sr" for="q">Chèche</label>
+      <input id="q" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off"
+        spellcheck="false" placeholder="Tape yon mo… (ex. diri, disip)">
+      <p class="meta" id="searchMeta"></p>
+      <ul id="results" class="list" role="listbox"></ul>
+    </section>
+
+    <section id="panel-favs" class="panel">
+      <p class="label">Favori ou yo</p>
+      <ul id="favList" class="list"></ul>
+      <p class="hint" id="favEmpty">Ou poko gen favori.</p>
+    </section>
+
+    <section id="panel-detail" class="panel">
+      <button type="button" class="back" id="btnBack">← Tounen</button>
+      <article class="card">
+        <div class="lemma-row">
+          <h2 id="detailLemma"></h2>
+          <span class="pos" id="detailPos"></span>
+        </div>
+        <p class="gloss" id="detailGloss"></p>
+        <div class="actions">
+          <button type="button" class="btn" id="btnFavDetail">★ Favori</button>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span id="footCount">…</span>
+  </footer>
+
+  <script src="data/entries.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
