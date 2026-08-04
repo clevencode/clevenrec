@@ -1,29 +1,30 @@
 {
-  "source": "C:\\Users\\Clevy\\Downloads\\diksyone-kreyol-vilsen-ipn.txt",
-  "count": 5612,
+  "source": "C:\\Users\\Clevy\\Projects\\clevenrec\\diksyone-app\\source\\diksyone-kreyol-vilsen-ipn.txt",
+  "count": 6202,
   "pos": {
-    "n.": 3179,
-    "v.": 1068,
-    "a.": 564,
-    "n.fr.": 211,
-    "adv.": 200,
-    "np.": 143,
-    "kon.": 84,
-    "prep.": 72,
-    "pwo.": 44,
-    "fr.": 26,
-    "ono.": 13,
+    "n.": 3464,
+    "v.": 1124,
+    "a.": 577,
+    "np.": 325,
+    "n.fr.": 226,
+    "adv.": 218,
+    "kon.": 86,
+    "prep.": 79,
+    "pwo.": 53,
+    "fr.": 28,
+    "ono.": 14,
     "det.": 7,
     "entw.": 1
   },
   "sample": [
+    "aaliy",
     "ab",
     "abajou",
     "abako",
+    "abandone",
     "abapri",
     "abat",
-    "abdenwèl",
-    "abdomen",
-    "abe"
-  ]
+    "abdenwèl"
+  ],
+  "method": "two-column-deinterleave"
 }
