@@ -823,7 +823,7 @@
     .transfer-progress.is-canceling .transfer-progress-bar { background: var(--muted); }
     .transfer-progress-meta, .transfer-progress-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
     .transfer-progress-label, .transfer-progress-eta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .transfer-progress-eta { color: var(--muted); min-height: 1.2em; }
+    .transfer-progress-eta { color: var(--muted); min-height: 1.2em; font-variant-numeric: tabular-nums; }
     .transfer-progress-pct { font-family: var(--mono); flex-shrink: 0; }
     .transfer-progress-cancel { flex-shrink: 0; min-height: 30px; font-size: 12px; }
     .transfer-progress-track { height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; }
@@ -1124,13 +1124,13 @@
     <div class="transfer-progress" id="transferProgress" aria-hidden="true" aria-live="polite">
       <div class="transfer-progress-meta">
         <span class="transfer-progress-label" id="transferProgressLabel">Transferindo…</span>
-        <span class="transfer-progress-pct" id="transferProgressPct">0%</span>
+        <span class="transfer-progress-pct" id="transferProgressPct" aria-live="off">0%</span>
       </div>
       <div class="transfer-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="transferProgressTrack">
         <span class="transfer-progress-bar" id="transferProgressBar"></span>
       </div>
       <div class="transfer-progress-foot">
-        <span class="transfer-progress-eta" id="transferProgressEta"></span>
+        <span class="transfer-progress-eta" id="transferProgressEta" aria-live="off"></span>
         <button class="btn-ghost transfer-progress-cancel" id="btnTransferCancel" type="button" title="Interrompe o envio ou download" hidden disabled>Cancelar</button>
       </div>
     </div>

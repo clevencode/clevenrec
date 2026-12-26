@@ -8,6 +8,7 @@ const device = require('../device-paths');
 const { startMediaServer, resolveUnderRoots } = require('../media-server');
 const { startRemoteServer } = require('../remote-server');
 const { installCrashGuard } = require('../crash-guard');
+const { createTransferMeter, createArrivalCounter, parseRemoteSizes, formatBytes } = require('../transfer-meter');
 
 test('caminhos do celular: só armazenamento, sem escapar com ..', () => {
   for (const ok of ['/sdcard', '/sdcard/', '/sdcard/Download/a b', '/storage/ABCD-1234/x', '/storage/emulated/0']) {
@@ -150,4 +151,59 @@ test('tela que cai: volta sozinha até 2 vezes, depois pergunta', async (t) => {
   }
   assert.deepEqual([s.seen.notices.length, s.seen.dialogs.length], [2, 1]);
   assert.equal(s.seen.notices[0].reloaded, true);
+});
+
+test('tempo do download: acompanha a velocidade recente e nunca passa do total', () => {
+  let clock = 0;
+  const meter = createTransferMeter(1000e6, () => clock);
+  clock = 1000;
+  assert.equal(meter.update(40e6).measuring, true, 'sem palpite no primeiro segundo');
+  let p;
+  for (clock = 2000; clock <= 10000; clock += 1000) p = meter.update(40e6 * (clock / 1000));
+  assert.equal(p.percent, 40);
+  assert.ok(Math.abs(p.etaSec - 15) < 0.1, `40 MB/s com 600 MB pela frente: ${p.etaSec}`);
+  for (let i = 1; i <= 20; i += 1) { clock += 1000; p = meter.update(400e6 + 10e6 * i); }
+  assert.ok(Math.abs(p.etaSec - 40) < 1, `caiu para 10 MB/s: ${p.etaSec}`);
+  for (let i = 0; i < 15; i += 1) { clock += 1000; p = meter.update(600e6); }
+  assert.equal(p.speed, 0);
+  assert.equal(p.etaSec, null, 'parado não inventa tempo');
+  p = meter.update(5000e6);
+  assert.equal(p.bytes, 1000e6);
+  assert.equal(p.percent, 99, '100% só quando o adb confirma');
+});
+
+test('download: conta só o que chegou agora, em arquivo solto e em pasta', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filink-meter-'));
+  try {
+    const items = ['/sdcard/a b.mp4', '/sdcard/Pasta'];
+    const sizes = parseRemoteSizes(
+      '100|/sdcard/a b.mp4\r\n50|/sdcard/Pasta/x|1.mp4\n30|/sdcard/Pasta/sub/y.mp4\nfind: erro\n9|/sdcard/Pasta2/z\n',
+      items,
+    );
+    assert.deepEqual(sizes.get(items[0]), [{ size: 100, rel: '' }]);
+    assert.deepEqual(sizes.get(items[1]).map((f) => f.rel), ['x|1.mp4', 'sub/y.mp4']);
+
+    const target = path.join(dir, 'a b.mp4');
+    fs.writeFileSync(target, Buffer.alloc(100));
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(target, old, old);
+    const file = createArrivalCounter(sizes.get(items[0]), target, Date.now());
+    assert.equal(await file(), 0, 'versão antiga que será substituída não conta');
+    fs.writeFileSync(target, Buffer.alloc(40));
+    assert.equal(await file(), 40);
+    fs.writeFileSync(target, Buffer.alloc(100));
+    assert.equal(await file(), 100);
+
+    const folder = createArrivalCounter([{ size: 50, rel: 'x' }, { size: 30, rel: 'sub/y' }], path.join(dir, 'P'), Date.now());
+    assert.equal(await folder(), 0);
+    fs.mkdirSync(path.join(dir, 'P', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'P', 'x'), Buffer.alloc(50));
+    fs.writeFileSync(path.join(dir, 'P', 'sub', 'y'), Buffer.alloc(10));
+    assert.equal(await folder(), 60);
+    assert.equal(await folder(), 60, 'arquivo terminado não é somado duas vezes');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(formatBytes(15.23 * 1024 ** 3), '15,2 GB');
+  assert.equal(formatBytes(36e6), '34 MB');
 });

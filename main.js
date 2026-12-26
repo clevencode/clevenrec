@@ -13,6 +13,7 @@ const { OBSWebSocket } = require('obs-websocket-js');
 const { autoUpdater } = require('electron-updater');
 const { startRemoteServer } = require('./remote-server');
 const { startMediaServer } = require('./media-server');
+const { createTransferMeter, createArrivalCounter, parseRemoteSizes, formatBytes } = require('./transfer-meter');
 const {
   normalizeDevicePath,
   isAllowedDevicePath,
@@ -1294,12 +1295,67 @@ function cancelActiveTransfer() {
   return { success: true, message: 'Cancelando transferência…' };
 }
 
+/** Tamanho dos arquivos pedidos. Sem resposta, o download segue, só que sem porcentagem. */
+async function readRemoteSizes(adbPath, serial, remotePaths) {
+  const batches = [[]];
+  let length = 0;
+  for (const remotePath of remotePaths) {
+    const quoted = shellQuote(remotePath);
+    // O Windows limita o tamanho da linha de comando.
+    if (length + quoted.length > 8000) { batches.push([]); length = 0; }
+    batches[batches.length - 1].push(quoted);
+    length += quoted.length;
+  }
+  let stdout = '';
+  for (const batch of batches) {
+    if (transferCancelRequested) break;
+    const result = await runAdb(adbPath, [
+      '-s', serial, 'shell', `find ${batch.join(' ')} -type f -exec stat -c '%s|%n' {} +`,
+    ], { timeout: 60000 });
+    stdout += `${result.stdout || ''}\n`;
+  }
+  return parseRemoteSizes(stdout, remotePaths);
+}
+
+function describeProgress({ bytes, speed, etaSec, measuring }, totalBytes) {
+  const amount = `${formatBytes(bytes)} de ${formatBytes(totalBytes)}`;
+  if (measuring) return `Calculando o tempo… · ${amount}`;
+  if (!speed) return `Aguardando o celular… · ${amount}`;
+  return `${formatTransferEta(etaSec)} · ${amount} · ${formatBytes(speed)}/s`;
+}
+
+/** Acompanha vários itens como um download só: o tempo é o do conjunto, não o do arquivo atual. */
+async function createPullTracker(adbPath, serial, remotePaths) {
+  const sizes = await readRemoteSizes(adbPath, serial, remotePaths);
+  const itemBytes = (p) => sizes.get(p).reduce((sum, file) => sum + file.size, 0);
+  const totalBytes = remotePaths.reduce((sum, p) => sum + itemBytes(p), 0);
+  const meter = createTransferMeter(totalBytes);
+  let before = 0;
+  let last = 0;
+  return {
+    begin(remotePath, localBase, report) {
+      if (!totalBytes) return null;
+      const arrived = createArrivalCounter(sizes.get(remotePath), localBase, Date.now());
+      return async (isCurrent) => {
+        const progress = meter.update(before + await arrived());
+        if (isCurrent()) report({ ...progress, etaLabel: describeProgress(progress, totalBytes) });
+        const advanced = progress.bytes > last;
+        last = progress.bytes;
+        return advanced;
+      };
+    },
+    end(remotePath) { before += itemBytes(remotePath); },
+  };
+}
+
 /**
- * adb push/pull com progresso em tempo real (stderr: "[ 45%] path").
+ * adb push/pull. `poll` mede o andamento a cada segundo e diz se houve avanço;
+ * havendo, o tempo limite recomeça, para não cortar um download grande que está fluindo.
  */
 function runAdbTransfer(adbPath, args, {
   timeout = 30 * 60 * 1000,
   onProgress = null,
+  poll = null,
 } = {}) {
   const argv = Array.isArray(args) ? args : [];
   return new Promise((resolve) => {
@@ -1308,11 +1364,13 @@ function runAdbTransfer(adbPath, args, {
     let stderr = '';
     let lastPercent = null;
     let timer = null;
+    let pollTimer = null;
     let proc;
 
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      clearTimeout(pollTimer);
       if (timer) clearTimeout(timer);
       if (activeTransferProc === proc) activeTransferProc = null;
       resolve(result);
@@ -1343,7 +1401,9 @@ function runAdbTransfer(adbPath, args, {
       });
     }
 
-    if (timeout > 0) {
+    const armTimeout = () => {
+      if (!(timeout > 0)) return;
+      clearTimeout(timer);
       timer = setTimeout(() => {
         killTransferProcess(proc);
         finish({
@@ -1353,6 +1413,18 @@ function runAdbTransfer(adbPath, args, {
           error: new Error('timeout'),
         });
       }, timeout);
+    };
+    armTimeout();
+
+    if (poll) {
+      const tick = async () => {
+        let advanced = false;
+        try { advanced = await poll(() => !settled && !transferCancelRequested); } catch (_) { /* tenta de novo */ }
+        if (settled) return;
+        if (advanced) armTimeout();
+        pollTimer = setTimeout(tick, 1000);
+      };
+      pollTimer = setTimeout(tick, 500);
     }
 
     const handleChunk = (buf, stream) => {
@@ -3575,7 +3647,7 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
   const doneSuffix = () => (localPaths.length ? ` Já baixados: ${localPaths.length} de ${total}.` : '');
 
   transferCancelRequested = false;
-  resetTransferEta(0);
+  let tracker = null;
 
   for (let i = 0; i < total; i += 1) {
     const remotePath = remotePaths[i];
@@ -3593,19 +3665,17 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
       label: total > 1 ? `Baixando ${i + 1}/${total}: ${name}` : `Baixando: ${name}`,
       ...extra,
     });
-    report({ indeterminate: true, percent: Math.round((i / total) * 100) });
+    if (!tracker) {
+      report({ indeterminate: true, percent: 0, etaLabel: 'Calculando o tempo…' });
+      tracker = await createPullTracker(adbPath, info.serial, remotePaths);
+    }
+    const poll = tracker.begin(remotePath, path.join(localDir, name), report);
+    if (!poll) report({ indeterminate: true, percent: Math.round((i / total) * 100) });
 
     const result = transferCancelRequested ? { canceled: true } : await runAdbTransfer(
       adbPath,
       ['-s', info.serial, 'pull', remotePath, localDir],
-      {
-        timeout: 30 * 60 * 1000,
-        onProgress: (filePercent) => {
-          const percent = Math.round(Math.min(99, ((i + (filePercent / 100)) / total) * 100));
-          const etaSec = estimateTransferEtaSec(percent);
-          report({ percent, filePercent, etaSec, etaLabel: formatTransferEta(etaSec) });
-        },
-      }
+      { timeout: 30 * 60 * 1000, poll }
     );
     if (result.canceled || transferCancelRequested) {
       emitTransferProgress({ active: false, canceled: true });
@@ -3627,6 +3697,7 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
         serial: info.serial,
       };
     }
+    tracker.end(remotePath);
     localPaths.push(path.join(localDir, name));
   }
 
@@ -3691,7 +3762,6 @@ ipcMain.handle('transfer-open', async (_event, payload = {}) => safeIpc(async ()
   const localPath = path.join(createOpenCopyDir(), name);
 
   transferCancelRequested = false;
-  resetTransferEta(0);
   const report = (extra) => emitTransferProgress({
     active: true,
     phase: 'pull',
@@ -3704,14 +3774,13 @@ ipcMain.handle('transfer-open', async (_event, payload = {}) => safeIpc(async ()
     label: `Abrindo: ${name}`,
     ...extra,
   });
-  report({ indeterminate: true, percent: 0 });
+  report({ indeterminate: true, percent: 0, etaLabel: 'Calculando o tempo…' });
+  const tracker = await createPullTracker(getAdbPath(), info.serial, [remotePath]);
+  const poll = tracker.begin(remotePath, localPath, (extra) => report({ indeterminate: false, ...extra }));
+  if (!poll) report({ indeterminate: true, percent: 0 });
   const result = await runAdbTransfer(getAdbPath(), ['-s', info.serial, 'pull', remotePath, localPath], {
     timeout: 30 * 60 * 1000,
-    onProgress: (filePercent) => {
-      const percent = Math.min(99, filePercent);
-      const etaSec = estimateTransferEtaSec(percent);
-      report({ indeterminate: false, percent, etaSec, etaLabel: formatTransferEta(etaSec) });
-    },
+    poll,
   });
   const canceled = !!(result.canceled || transferCancelRequested);
   emitTransferProgress({ active: false, canceled });
