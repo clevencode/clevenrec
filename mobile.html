@@ -4,29 +4,28 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="theme-color" content="#0c0e12">
+  <meta name="theme-color" content="#0a0a0a">
   <title>ClevenRec Mobile</title>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #0c0e12;
-      --card: #141820;
-      --line: rgba(255,255,255,0.1);
-      --text: #eef1f6;
-      --muted: #8b93a7;
-      --accent: #3ddea8;
-      --danger: #ff5c5c;
+      --bg: #0a0a0a;
+      --card: #141414;
+      --line: #2e2e2e;
+      --text: #f2f2f2;
+      --muted: #9b9b9b;
+      --accent: #ffffff;
+      --danger: #ffffff;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: 'IBM Plex Sans', system-ui, sans-serif;
-      background: radial-gradient(ellipse at top, rgba(61,222,168,.1), transparent 55%), var(--bg);
+      font-family: system-ui, sans-serif;
+      background: var(--bg);
       color: var(--text);
       min-height: 100dvh;
       padding: 20px 18px calc(24px + env(safe-area-inset-bottom));
     }
     h1 { font-size: 26px; letter-spacing: -0.04em; }
-    h1 span { color: var(--accent); }
+    h1 span { font-weight: 300; }
     .sub { color: var(--muted); font-size: 13px; margin: 4px 0 14px; }
     .app-tabs {
       display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px;
@@ -36,7 +35,7 @@
       padding: 12px; border-radius: 12px; font: inherit; font-weight: 700; font-size: 14px;
     }
     .app-tabs button.active {
-      color: #062319; background: var(--accent); border-color: transparent;
+      color: #0a0a0a; background: var(--accent); border-color: transparent;
     }
     .panel[hidden] { display: none !important; }
     .status {
@@ -45,35 +44,34 @@
       border: 1px solid var(--line); background: var(--card);
       font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 16px;
     }
-    .status.on { color: var(--danger); border-color: rgba(255,92,92,.4); }
-    .status.paused { color: #f0c14b; border-color: rgba(240,193,75,.4); }
-    .status.finalizing { color: #9ec8ff; border-color: rgba(100,160,255,.4); }
+    .status.on { color: #0a0a0a; background: #fff; border-color: #fff; }
+    .status.paused { color: var(--text); background: transparent; border: 1px dashed #fff; }
+    .status.finalizing { color: var(--text); background: var(--card); border-color: #5c5c5c; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #555; }
-    .status.on .dot { background: var(--danger); box-shadow: 0 0 10px var(--danger); }
-    .status.paused .dot { background: #f0c14b; box-shadow: 0 0 10px #f0c14b; }
-    .status.finalizing .dot { background: #6aa8ff; box-shadow: 0 0 10px #6aa8ff; }
+    .status.on .dot { background: #0a0a0a; }
+    .status.paused .dot { background: transparent; border: 1.5px solid #fff; }
+    .status.finalizing .dot { background: #fff; }
     .timer {
-      font-family: ui-monospace, monospace; font-size: 12px; color: var(--accent); margin-left: 4px;
+      font-family: ui-monospace, monospace; font-size: 12px; color: inherit; margin-left: 4px;
     }
     .rec-clock {
       display: none; flex-direction: column; align-items: center; gap: 4px;
       padding: 14px; margin-bottom: 12px; border-radius: 14px;
-      background: rgba(61,222,168,.08); border: 1px solid rgba(61,222,168,.25);
+      border: 1px solid #fff;
     }
     .rec-clock.show { display: flex; }
-    .rec-clock.paused { border-color: rgba(240,193,75,.4); background: rgba(240,193,75,.08); }
+    .rec-clock.paused { border-style: dashed; }
     .rec-clock-state { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
-    .rec-clock.paused .rec-clock-state { color: #f0c14b; }
+    .rec-clock.paused .rec-clock-state { color: var(--text); }
     .rec-clock-time { font-family: ui-monospace, monospace; font-size: 32px; font-weight: 700; color: var(--accent); letter-spacing: .04em; }
-    .rec-clock.paused .rec-clock-time { color: #f0c14b; }
+    .rec-clock.paused .rec-clock-time { color: var(--muted); }
     .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 14px; }
     .modes button {
       border: 1px solid var(--line); background: var(--card); color: var(--muted);
       padding: 14px; border-radius: 12px; font: inherit; font-weight: 600; font-size: 14px;
     }
     .modes button.active {
-      color: var(--accent); border-color: rgba(61,222,168,.35);
-      background: rgba(61,222,168,.12);
+      color: #0a0a0a; border-color: #fff; background: #fff;
     }
     .mode-hint {
       text-align: center; font-size: 12px; color: var(--muted);
@@ -85,7 +83,7 @@
     }
     .label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 8px; font-weight: 600; }
     select {
-      width: 100%; appearance: none; background: #1a2030; color: var(--text);
+      width: 100%; appearance: none; background: #1c1c1c; color: var(--text);
       border: 1px solid var(--line); border-radius: 10px; padding: 12px; font: inherit; margin-bottom: 10px;
     }
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -93,9 +91,9 @@
     .toggle-list { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
     .toggle-row {
       display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-      padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #1a2030;
+      padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #1c1c1c;
     }
-    .toggle-row.is-on { border-color: rgba(61,222,168,.35); background: rgba(61,222,168,.1); }
+    .toggle-row.is-on { border-color: #fff; }
     .toggle-copy { flex: 1; min-width: 0; }
     .toggle-title { font-size: 14px; font-weight: 650; margin-bottom: 2px; }
     .toggle-desc { font-size: 12px; color: var(--muted); line-height: 1.35; }
@@ -103,27 +101,28 @@
     .toggle-switch input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; }
     .toggle-track {
       display: block; width: 100%; height: 100%; border-radius: 999px;
-      background: #2a3142; border: 1px solid var(--line); pointer-events: none;
+      background: #2e2e2e; border: 1px solid var(--line); pointer-events: none;
     }
     .toggle-track::after {
       content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
-      border-radius: 50%; background: #d7dbe7; transition: transform .15s ease, background .15s ease;
+      border-radius: 50%; background: #d6d6d6; transition: transform .15s ease, background .15s ease;
     }
     .toggle-switch input:checked + .toggle-track {
-      background: rgba(61,222,168,.35); border-color: rgba(61,222,168,.45);
+      background: #fff; border-color: #fff;
     }
     .toggle-switch input:checked + .toggle-track::after {
-      transform: translateX(18px); background: var(--accent);
+      transform: translateX(18px); background: #0a0a0a;
     }
     .options-hint { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.4; }
-    .options-hint.warn { color: #f0b429; }
+    .options-hint.warn { color: var(--text); }
+    .options-hint.warn::before { content: '! '; font-weight: 700; }
     .ip-shell {
       display: flex; align-items: center; gap: 0;
-      background: #1a2030; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+      background: #1c1c1c; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
     }
-    .ip-shell:focus-within { border-color: rgba(61,222,168,.5); }
-    .ip-shell.is-invalid { border-color: rgba(255,92,92,.55); }
-    .ip-shell.is-valid { border-color: rgba(61,222,168,.45); }
+    .ip-shell:focus-within { border-color: #fff; }
+    .ip-shell.is-invalid { border: 1px dashed #fff; }
+    .ip-shell.is-valid { border-color: #fff; }
     .ip-shell input {
       flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text);
       padding: 12px; font: inherit; font-family: ui-monospace, monospace; font-size: 15px; outline: none;
@@ -134,12 +133,13 @@
       padding: 0 14px; font-size: 18px; line-height: 1;
     }
     .ip-hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
-    .ip-hint.error { color: #ff8d8d; }
+    .ip-hint.error { color: #fff; font-weight: 600; }
+    .ip-hint.error::before { content: '! '; }
     .ip-hint.ok { color: var(--accent); }
     .wifi-actions { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 10px; }
     .btn-connect-wifi {
-      width: 100%; border: 1px solid rgba(61,222,168,.35); border-radius: 10px;
-      background: rgba(61,222,168,.12); color: var(--accent);
+      width: 100%; border: 1px solid #fff; border-radius: 10px;
+      background: transparent; color: #fff;
       padding: 12px; font: inherit; font-weight: 700; font-size: 14px;
     }
     .btn-connect-wifi:disabled { opacity: .45; }
@@ -149,12 +149,12 @@
       width: 100%; border: 0; border-radius: 14px; padding: 18px;
       font: inherit; font-size: 16px; font-weight: 700; margin-bottom: 10px;
     }
-    .btn-go { background: var(--accent); color: #062319; }
+    .btn-go { background: var(--accent); color: #0a0a0a; }
     .btn-pause {
-      background: #f0c14b; color: #1a1408; display: none;
+      background: transparent; color: #fff; border: 1px solid #fff; display: none;
     }
     .btn-pause.show { display: block; }
-    .btn-stop { background: var(--danger); color: #fff; display: none; }
+    .btn-stop { background: #fff; color: #0a0a0a; display: none; }
     .btn-stop.show { display: block; }
     .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .btn-row .btn { margin-bottom: 0; }
@@ -164,18 +164,19 @@
     }
     .phone-mic-row input { width: 16px; height: 16px; accent-color: var(--accent); }
     .btn:disabled { opacity: .5; }
-    .err { color: #ff8d8d; font-size: 13px; margin-top: 8px; }
+    .err:not(:empty)::before { content: '! '; }
+    .err { color: #fff; font-weight: 600; font-size: 13px; margin-top: 8px; }
 
     /* —— Arquivos PC —— */
     .files-roots {
       display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;
     }
     .files-roots button {
-      border: 1px solid var(--line); background: #1a2030; color: var(--muted);
+      border: 1px solid var(--line); background: #1c1c1c; color: var(--muted);
       padding: 10px 12px; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 650;
     }
     .files-roots button.active {
-      color: #062319; background: var(--accent); border-color: transparent;
+      color: #0a0a0a; background: var(--accent); border-color: transparent;
     }
     .files-nav {
       display: flex; align-items: center; gap: 8px; margin-bottom: 10px;
@@ -195,17 +196,17 @@
     .files-list li {
       display: flex; align-items: center; gap: 10px;
       padding: 12px; border-radius: 12px; border: 1px solid var(--line);
-      background: #1a2030; cursor: pointer;
+      background: #1c1c1c; cursor: pointer;
     }
     .files-list li.is-selected {
-      border-color: rgba(61,222,168,.45); background: rgba(61,222,168,.1);
+      border-color: #fff; background: #242424;
     }
     .files-list .fi { width: 22px; text-align: center; color: var(--accent); font-size: 14px; }
     .files-list .fn { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; word-break: break-word; }
     .files-list .fm { font-size: 11px; color: var(--muted); white-space: nowrap; }
     .files-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 13px; }
     .files-preview {
-      border: 1px solid var(--line); border-radius: 14px; background: #0a0c10;
+      border: 1px solid var(--line); border-radius: 14px; background: #060606;
       padding: 12px; min-height: 160px; display: flex; flex-direction: column; gap: 8px;
     }
     .files-preview-name { font-size: 14px; font-weight: 700; word-break: break-word; }
@@ -229,10 +230,10 @@
 </head>
 <body>
   <h1>Cleven<span>Rec</span></h1>
-  <div class="sub">Controlo remoto · Arquivos do PC · mesmo Wi‑Fi</div>
+  <div class="sub">Controle remoto · Arquivos do PC · mesmo Wi‑Fi</div>
 
-  <div class="app-tabs" role="tablist" aria-label="Secção">
-    <button type="button" id="tabControl" class="active" role="tab" aria-selected="true">Controlo</button>
+  <div class="app-tabs" role="tablist" aria-label="Seção">
+    <button type="button" id="tabControl" class="active" role="tab" aria-selected="true">Controle</button>
     <button type="button" id="tabFiles" role="tab" aria-selected="false">Arquivos PC</button>
   </div>
 
@@ -352,10 +353,10 @@
         <button type="button" class="btn btn-ghost" id="filesRefresh">Atualizar</button>
         <div class="files-crumb" id="filesCrumb">—</div>
       </div>
-      <ul class="files-list" id="filesList" aria-label="Ficheiros do PC"></ul>
+      <ul class="files-list" id="filesList" aria-label="Arquivos do PC"></ul>
       <div class="files-preview" id="filesPreview">
         <div class="files-preview-name" id="filesPreviewName">Nenhum item</div>
-        <div class="files-preview-info" id="filesPreviewInfo">Toque num ficheiro para pré-visualizar</div>
+        <div class="files-preview-info" id="filesPreviewInfo">Toque em um arquivo para pré-visualizar</div>
         <div class="files-preview-stage" id="filesPreviewStage">
           <span style="color:var(--muted);font-size:13px">Preview</span>
         </div>
@@ -626,7 +627,7 @@
       } else if (r.message) {
         $('msg').textContent = r.message;
       }
-      if (r.mergeOk === false) $('statusText').textContent = 'Guardado · sync falhou';
+      if (r.mergeOk === false) $('statusText').textContent = 'Salvo · sync falhou';
       else if (r.synced) $('statusText').textContent = 'Pronto · sincronizado';
     }
 
@@ -852,7 +853,7 @@
           sessionAudioSource = s.audioSource || sessionAudioSource;
           setFinalize({
             phase: s.finalizePhase || 'stopping',
-            message: 'A finalizar no PC…',
+            message: 'Finalizando no PC…',
           });
         } else {
           setActive(false, {
@@ -923,8 +924,8 @@
       setFinalize({
         phase: 'stopping',
         message: usesObsAudio(sessionAudioSource)
-          ? 'A encerrar — o áudio será sincronizado a seguir…'
-          : 'A encerrar e a guardar…',
+          ? 'Encerrando — o áudio será sincronizado a seguir…'
+          : 'Encerrando e salvando…',
       });
       try {
         const r = await api('/api/stop', 'POST', {});
@@ -990,7 +991,7 @@
     $('tabControl').onclick = () => setAppTab('control');
     $('tabFiles').onclick = () => setAppTab('files');
 
-    function clearFilesPreview(title = 'Nenhum item', info = 'Toque num ficheiro para pré-visualizar') {
+    function clearFilesPreview(title = 'Nenhum item', info = 'Toque em um arquivo para pré-visualizar') {
       filesSelected = null;
       $('filesPreviewName').textContent = title;
       $('filesPreviewInfo').textContent = info;
@@ -1002,7 +1003,7 @@
       const url = '/media?path=' + encodeURIComponent(entry.path);
       $('filesPreviewName').textContent = entry.name;
       $('filesPreviewInfo').textContent = [
-        entry.kind || (entry.isDir ? 'pasta' : 'ficheiro'),
+        entry.kind || (entry.isDir ? 'pasta' : 'arquivo'),
         formatBytes(entry.size),
       ].filter(Boolean).join(' · ');
       const stage = $('filesPreviewStage');

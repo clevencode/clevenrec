@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   startRecording: (options) => ipcRenderer.invoke('start-recording', options),
@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld('api', {
   transferChooseSaveDir: () => ipcRenderer.invoke('transfer-choose-save-dir'),
   transferPush: (payload) => ipcRenderer.invoke('transfer-push', payload),
   transferPull: (payload) => ipcRenderer.invoke('transfer-pull', payload),
+  transferResolveConflicts: (payload) => ipcRenderer.invoke('transfer-resolve-conflicts', payload),
+  transferOpen: (payload) => ipcRenderer.invoke('transfer-open', payload),
+  pathForFile: (file) => webUtils.getPathForFile(file),
   transferCancel: () => ipcRenderer.invoke('transfer-cancel'),
   transferPreview: (payload) => ipcRenderer.invoke('transfer-preview', payload),
   pcRoots: () => ipcRenderer.invoke('pc-roots'),
@@ -31,6 +34,7 @@ contextBridge.exposeInMainWorld('api', {
   getMediaServerInfo: () => ipcRenderer.invoke('get-media-server-info'),
   openMediaServer: () => ipcRenderer.invoke('open-media-server'),
   openPath: (target) => ipcRenderer.invoke('open-path', target),
+  showInFolder: (target) => ipcRenderer.invoke('show-in-folder', target),
 
   onRecordingStarted: (callback) => ipcRenderer.on('recording-started', (event, data) => callback(data)),
   onRecordingPaused: (callback) => ipcRenderer.on('recording-paused', (event, data) => callback(data)),

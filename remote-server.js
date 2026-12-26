@@ -153,7 +153,7 @@ function startRemoteServer(handlers) {
         return sendJson(res, result.success ? 200 : 400, result);
       }
 
-      // —— Ficheiros do PC (mesmo Wi‑Fi, no telemóvel) ——
+      // —— Arquivos do PC (mesmo Wi‑Fi, no celular) ——
       if (req.method === 'GET' && url.pathname === '/api/files/roots') {
         if (!handlers.getPcRoots) {
           return sendJson(res, 501, { success: false, message: 'Arquivos do PC indisponíveis' });

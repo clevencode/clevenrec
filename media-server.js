@@ -178,24 +178,26 @@ function browserHtml(port) {
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>ClevenRec · Mídia PC</title>
 <style>
-  :root { color-scheme: dark; --bg:#0e1116; --panel:#171b22; --text:#e8eaed; --muted:#9aa3b2; --accent:#5b9cff; }
+  :root { color-scheme: dark; --bg:#0a0a0a; --panel:#121212; --text:#f2f2f2; --muted:#9b9b9b; --accent:#ffffff; }
   * { box-sizing: border-box; }
   body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:16px 20px; border-bottom:1px solid #262c36; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header { padding:16px 20px; border-bottom:1px solid #2a2a2a; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   h1 { margin:0; font-size:16px; font-weight:650; }
   .muted { color:var(--muted); font-size:12px; }
   main { display:grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 58px); }
   @media (max-width:800px){ main { grid-template-columns:1fr; } }
   aside, section { padding:14px 16px; }
-  aside { border-right:1px solid #262c36; background:var(--panel); }
+  aside { border-right:1px solid #2a2a2a; background:var(--panel); }
   button.root, button.item {
     display:block; width:100%; text-align:left; background:transparent; border:0;
     color:var(--text); padding:8px 10px; border-radius:8px; cursor:pointer;
   }
-  button.root:hover, button.item:hover, button.root.is-active, button.item.is-active { background:#222833; }
+  button.root:hover, button.item:hover { background:#1c1c1c; }
+  button.root.is-active, button.item.is-active { background:#fff; color:#0a0a0a; }
+  button:focus-visible { outline:2px solid #fff; outline-offset:-2px; }
   #crumb { margin-bottom:10px; color:var(--muted); font-size:12px; word-break:break-all; }
   #list { display:flex; flex-direction:column; gap:2px; max-height:70vh; overflow:auto; }
-  #preview { min-height:240px; background:#0a0c10; border-radius:12px; padding:12px; display:flex; align-items:center; justify-content:center; }
+  #preview { min-height:240px; background:#060606; border-radius:12px; padding:12px; display:flex; align-items:center; justify-content:center; }
   #preview img, #preview video { max-width:100%; max-height:70vh; border-radius:8px; }
   #preview audio { width:100%; }
   #preview iframe { width:100%; height:70vh; border:0; border-radius:8px; background:#111; }
@@ -216,7 +218,7 @@ function browserHtml(port) {
     <div id="list"></div>
   </aside>
   <section>
-    <div id="preview"><span class="muted">Selecione um ficheiro</span></div>
+    <div id="preview"><span class="muted">Selecione um arquivo</span></div>
     <div id="meta"></div>
   </section>
 </main>
