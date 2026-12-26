@@ -7,11 +7,6 @@ const { startMediaServer } = require('../../media-server');
 const root = path.join(__dirname, '..', '..');
 // Pasta criada e apagada por tests/run.js: aqui dentro o Chromium ainda a tem aberta.
 app.setPath('userData', process.env.CLEVENREC_TEST_DATA);
-// Um erro vai para o terminal; nunca abre uma janela na tela de quem está a trabalhar.
-process.on('uncaughtException', (err) => {
-  console.error(err);
-  app.exit(1);
-});
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 async function run() {
@@ -39,6 +34,12 @@ async function run() {
   };
   await load();
 
+  await step('o nome da app é Filink em toda tela', async () => {
+    assert.equal(await js("document.title + '|' + document.querySelector('.brand-name').textContent"), 'Filink|Filink');
+    for (const file of ['index.html', 'mobile.html', 'splash.html', 'main.js', 'media-server.js']) {
+      assert.equal(require('fs').readFileSync(path.join(__dirname, '..', '..', file), 'utf8').includes('ClevenRec'), false, file);
+    }
+  });
   await step('abre em Download, com o caminho real', async () => {
     assert.equal(await js('transferCrumb.textContent'), 'Armazenamento interno›Download');
   });
@@ -117,7 +118,7 @@ async function run() {
   await step('durante a gravação, captura travada e filtro livre', async () => {
     await js('setControlsEnabled(false)');
     assert.equal(await js('transferTypeTrigger.disabled'), false);
-    assert.equal(await js("[...document.querySelectorAll('#view-session .phy-select-trigger')].every((b) => b.disabled)"), true);
+    assert.equal(await js("document.querySelectorAll('#view-session .choice .mode-btn').length === 16 && [...document.querySelectorAll('#view-session .mode-btn')].every((b) => b.disabled)"), true);
     await js('setControlsEnabled(true)');
   });
   await step('grade: miniaturas só do que está à vista, setas em duas direções, e lembra a escolha', async () => {
@@ -146,6 +147,169 @@ async function run() {
     assert.equal(await js('transferList.dataset.view'), 'grid');
     await js(`document.querySelector("[data-mode=list]").click(); phone.files = ${before}; syncOpenFolder()`);
     await until('transferRows().length === phone.files.length', 'volta à lista');
+  });
+  await step('captura: opções à vista, um clique escolhe, e vão para a gravação', async () => {
+    await js("showView('session')");
+    assert.equal(await js("document.querySelectorAll('#view-session select, #view-session .phy-select').length"), 0);
+    const chosen = () => js('[bitrate, maxFps, maxSize, format].map((g) => g.value).join()');
+    assert.equal(await chosen(), '6000K,30,0,mkv');
+    await js("for (const [id, v] of [['bitrate', '2000K'], ['maxFps', '60'], ['maxSize', '1080'], ['format', 'mp4']]) document.querySelector(`#${id} [data-value='${v}']`).click()");
+    assert.equal(await chosen(), '2000K,60,1080,mp4');
+    assert.equal(await js("(() => { const s = getSettings(); return [s.bitrate, s.maxFps, s.maxSize, s.format].join(); })()"), '2000K,60,1080,mp4');
+    assert.equal(await js("document.querySelectorAll('#view-session .choice [aria-checked=true]').length"), 4);
+    await js("bitrate.value = 'inexistente'");
+    assert.equal(await js('bitrate.value'), '2000K');
+    await js("bitrate.querySelector('.active').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))");
+    assert.equal(await js("bitrate.value + ' ' + document.activeElement.dataset.value + ' ' + bitrateHint.textContent"), '4000K 4000K Padrão.');
+    await js('modeRecord.click()');
+    for (const width of [1920, 860, 420]) {
+      win.setSize(width, 800);
+      await wait(150);
+      assert.equal(await js("[...document.querySelectorAll('#view-session .mode-btn')].every((b) => b.scrollWidth <= b.clientWidth)"), true, `texto cortado em ${width}`);
+    }
+    win.setSize(1280, 820);
+    await js("showView('files')");
+  });
+  await step('conexão que falha destrava a tela, e não dá para iniciar no meio dela', async () => {
+    await js("showView('session'); phone.api.activateConnection = () => new Promise((_, reject) => { phone.fail = reject; }); connUsb.click()");
+    assert.equal(await js('btnStart.disabled && modeRecord.disabled'), true);
+    await js("phone.fail(new Error(\"Error invoking remote method 'activate-connection': Error: adb caiu\"))");
+    await until('!modeRecord.disabled && !btnStart.disabled', 'destravar');
+    assert.equal(await js('connStatus.textContent'), 'adb caiu');
+  });
+  await step('início que falha destrava a tela; enquanto inicia, o modo não muda', async () => {
+    await js("modeRecord.click(); phone.api.startRecording = () => new Promise((_, reject) => { phone.fail = reject; }); btnStart.click()");
+    assert.equal(await js("modeCapture.disabled && (modeCapture.click(), mode) === 'record'"), true);
+    await js("phone.fail(new Error('sem scrcpy'))");
+    await until("!modeCapture.disabled && !btnStart.disabled && btnStartLabel.textContent === 'Iniciar gravação'", 'destravar');
+    assert.equal(await js('noticeTitle.textContent'), 'sem scrcpy');
+  });
+  await step('sessão que cai: o motivo continua à vista junto do arquivo salvo', async () => {
+    const saved = "phone.on.onRecordingStopped({ videoPath: 'C:\\\\v.mkv', message: 'ok' })";
+    await js("phone.api.startRecording = async () => ({ success: true }); btnStart.click()");
+    await until("btnStop.offsetParent !== null", 'gravando');
+    assert.equal(await js("btnPause.textContent.includes('F8') && btnStop.textContent.includes('F9')"), true);
+    await js(`phone.on.onRecordingError('Cabo desconectado'); ${saved}`);
+    assert.match(await js("noticeTitle.textContent + '|' + noticeText.textContent"), /interrompida.*\|Cabo desconectado\n.*v\.mkv/);
+    // A sessão seguinte começa limpa.
+    await js('btnStart.click()');
+    await until('btnStop.offsetParent !== null', 'gravando de novo');
+    await js("phone.api.stopRecording = () => Promise.reject(new Error('adb caiu')); btnStop.click()");
+    await until("!btnStop.disabled && noticeTitle.textContent === 'adb caiu'", 'encerrar pode ser tentado de novo');
+    assert.equal(await js("btnStop.textContent.includes('Encerrar') && isActive"), true);
+    await js(saved);
+    assert.equal(await js('noticeTitle.textContent'), 'Gravação salva');
+    await js('hideNotice()');
+  });
+  await step('nenhuma tela rola para o lado em janela estreita', async () => {
+    win.setSize(420, 800);
+    for (const name of ['session', 'files', 'remote', 'updates']) {
+      await js(`showView('${name}')`);
+      await wait(120);
+      assert.equal(await js('(() => { const v = Object.values(VIEWS).find((x) => !x.hidden); return v.scrollWidth <= v.clientWidth; })()'), true, name);
+    }
+    win.setSize(1280, 820);
+    await js("showView('files')");
+  });
+  await step('cada estado da sessão tem o seu ícone', async () => {
+    const icons = () => js("['statusIcon', 'btnStartIcon', 'btnPauseIcon', 'btnStopIcon'].map((id) => document.querySelector('#' + id + ' use').getAttribute('href').slice(6)).join()");
+    await js("showView('session'); modeCapture.click()");
+    assert.equal(await icons(), 'ready,mirror,pause,stop');
+    await js('modeRecord.click()');
+    assert.equal(await icons(), 'ready,record,pause,stop');
+    await js("phone.api.startRecording = () => new Promise((resolve) => { phone.go = resolve; }); btnStart.click()");
+    assert.equal(await icons(), 'busy,busy,pause,stop');
+    await js('phone.go({ success: true })');
+    await until('btnStop.offsetParent !== null', 'gravando');
+    assert.equal(await icons(), 'record,record,pause,stop');
+    await js('phone.on.onRecordingPaused({})');
+    assert.equal(await icons(), 'pause,record,resume,stop');
+    await js('phone.on.onRecordingResumed({}); phone.on.onRecordingFinalize({})');
+    assert.equal(await icons(), 'busy,record,pause,busy');
+    assert.equal(await js('btnStopLabel.textContent'), 'Encerrando…');
+    await js("phone.on.onRecordingStopped({ message: 'ok' })");
+    assert.equal(await icons(), 'ready,record,pause,stop');
+    // Encerrada pelo celular: a próxima sessão não herda o texto "Encerrando…".
+    await js('phone.on.onRecordingStarted({ mode: "capture" })');
+    assert.equal(await icons(), 'mirror,mirror,pause,stop');
+    assert.equal(await js('btnStopLabel.textContent'), 'Encerrar');
+    assert.equal(await js("[...document.querySelectorAll('.state-icon use')].every((u) => document.querySelector(u.getAttribute('href')))"), true);
+    await js("phone.on.onRecordingStopped({ message: 'ok' }); hideNotice(); showView('files')");
+  });
+  await step('menu e conteúdo vão até o rodapé, com e sem aviso, em todo tamanho', async () => {
+    const edges = () => js(`(() => {
+      const box = (el) => el.getBoundingClientRect();
+      const bar = box(document.querySelector('.session-bar'));
+      const floor = notice.hidden ? bar.top : box(notice).top;
+      const view = Object.values(VIEWS).find((v) => !v.hidden);
+      return [box(document.querySelector('.nav')).bottom, box(view).bottom].map((y) => Math.round(floor - y)).concat(Math.round(innerHeight - bar.bottom)).join();
+    })()`);
+    for (const [width, height] of [[1920, 1000], [1280, 720], [860, 700], [420, 800]]) {
+      win.setSize(width, height);
+      for (const name of ['session', 'files', 'remote', 'updates']) {
+        await js(`hideNotice(); showView('${name}')`);
+        await wait(80);
+        assert.equal(await edges(), '0,0,0', `${name} em ${width}x${height}`);
+      }
+      await js("showNotice({ title: 'Aviso' })");
+      assert.equal(await edges(), '0,0,0', `aviso em ${width}x${height}`);
+    }
+    win.setSize(1280, 820);
+    await js("hideNotice(); transferDevice.textContent = 'Sincronizado · ABC123DEF456GHI789'; showView('files')");
+    await wait(80);
+    assert.equal(await js('transferDevice.offsetHeight < 24 && transferDevice.scrollWidth <= transferDevice.clientWidth'), true);
+  });
+  await step('monocromático: nenhuma cor com matiz, e nada de desfoque', async () => {
+    for (const file of ['index.html', 'mobile.html', 'splash.html', 'media-server.js']) {
+      const css = require('fs').readFileSync(path.join(root, file), 'utf8').match(/<style>[^]*?<\/style>/)[0];
+      const tinted = [...css.matchAll(/(?:#|%23)([0-9a-f]{6}|[0-9a-f]{3})\b/gi)].map((m) => m[1]).filter((hex) => {
+        const parts = hex.length === 3 ? [...hex] : hex.match(/../g);
+        return new Set(parts.map((p) => p.toLowerCase())).size > 1;
+      });
+      assert.deepEqual(tinted, [], file);
+      assert.equal(/backdrop-filter|feTurbulence/.test(css), false, file);
+    }
+  });
+  await step('selecionar mexe só nas linhas que mudaram; a dica aparece com o mouse', async () => {
+    assert.equal(await js("(async () => { const rows = transferRows(); rows[1].click(); let n = 0; const seen = new Set(); const o = new MutationObserver((l) => l.forEach((m) => { if (m.target.matches('li')) seen.add(m.target); })); o.observe(transferList, { attributes: true, subtree: true }); rows[2].click(); await 0; o.disconnect(); n = seen.size; rows[2].dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); return n + '|' + rows[2].getAttribute('aria-selected') + rows[1].getAttribute('aria-selected') + '|' + rows[2].title.split('\\n')[0]; })()"), `2|truefalse|${await js('transferSelected.name')}`);
+  });
+  await step('texto legível nos dois temas (4,5:1)', async () => {
+    const { nativeTheme } = require('electron');
+    for (const theme of ['light', 'dark']) {
+      nativeTheme.themeSource = theme;
+      await until(`matchMedia('(prefers-color-scheme: ${theme})').matches`, theme);
+      const low = await js(`(() => {
+        const probe = document.body.appendChild(document.createElement('i'));
+        const rgba = (name) => { probe.style.color = ''; probe.style.color = \`var(\${name})\`; return getComputedStyle(probe).color.match(/[\\d.]+/g).map(Number); };
+        const lum = (c) => [0.2126, 0.7152, 0.0722].reduce((s, k, i) => { const v = c[i] / 255; return s + k * (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); }, 0);
+        const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+        const bad = [];
+        const grounds = Object.fromEntries(['--bg', '--surface', '--raised', '--pressed', '--well'].map((name) => [name, rgba(name)]));
+        for (const [name, ground] of Object.entries(grounds)) for (const ink of ['--text', '--muted']) { const v = ratio(rgba(ink), ground); if (v < 4.5) bad.push(\`\${ink} em \${name}: \${v.toFixed(2)}\`); }
+        if (ratio(rgba('--on-accent-muted'), rgba('--accent')) < 4.5) bad.push('data do item selecionado');
+        for (const fill of ['--accent', '--accent-low', '--accent-press']) { const v = ratio(rgba('--on-accent'), rgba(fill)); if (v < 4.5) bad.push(\`on-accent em \${fill}: \${v.toFixed(2)}\`); }
+        if (ratio(rgba('--field-edge'), rgba('--surface')) < 3) bad.push('contorno de campo');
+        probe.remove();
+        return bad;
+      })()`);
+      assert.deepEqual(low, [], theme);
+    }
+    nativeTheme.themeSource = 'system';
+  });
+  await step('falha interna: aviso na própria tela, sem trocar de lugar', async () => {
+    await js("phone.on.onAppFailure({ logPath: 'C:\\\\x.log' })");
+    assert.equal(await js("els.notice.hidden + '|' + els.noticeTitle.textContent + '|' + transferPanel.hidden"), 'false|Algo falhou, mas o Filink continua aberto|false');
+    assert.equal(await js("[...els.noticeActions.children].map((b) => b.textContent).join()"), 'Ver detalhes,Fechar');
+    await js('hideNotice()');
+  });
+  await step('o botão troca o tema e mostra o que está valendo', async () => {
+    await js("phone.api.setTheme = async (t) => { phone.theme = t; return t; }; 1");
+    for (const [value, label] of [['light', 'Tema claro'], ['dark', 'Tema escuro'], ['system', 'Tema do Windows']]) {
+      await js('btnTheme.click()');
+      await until(`themeLabel.textContent === '${label}'`, label);
+      assert.equal(await js('phone.theme'), value);
+    }
+    assert.equal(await js('transferPanel.hidden'), false); // trocar o tema não muda de tela
   });
   await step('pasta com 3000 itens continua ágil', async () => {
     await js("phone.files = Array.from({ length: 3000 }, (_, i) => ({ name: `item ${i}.txt`, isDir: false, size: i, modified: 1 }))");

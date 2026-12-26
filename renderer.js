@@ -39,7 +39,7 @@ const els = {
   btnStartLabel: document.getElementById('btnStartLabel'),
   btnPause: document.getElementById('btnPause'),
   btnPauseLabel: document.getElementById('btnPauseLabel'),
-  btnPauseIcon: document.getElementById('btnPauseIcon'),
+  btnStopLabel: document.getElementById('btnStopLabel'),
   btnStop: document.getElementById('btnStop'),
   statusPill: document.getElementById('statusPill'),
   statusText: document.getElementById('statusText'),
@@ -121,12 +121,40 @@ const VIEWS = {
   updates: document.getElementById('view-updates'),
 };
 const VIEW_KEYS = Object.keys(VIEWS);
+/** Opções à vista no lugar de um menu: o grupo tem `value` e `disabled`, como um campo. */
+function setupChoice(group) {
+  const buttons = [...group.querySelectorAll('.mode-btn')];
+  const hint = document.getElementById(`${group.id}Hint`);
+  const selected = () => buttons.find((b) => b.classList.contains('active'));
+  Object.defineProperty(group, 'value', {
+    get: () => selected().dataset.value,
+    set(value) {
+      const next = buttons.find((b) => b.dataset.value === String(value));
+      if (!next) return; // ajuste salvo que não existe mais: fica o atual
+      buttons.forEach((b) => {
+        b.classList.toggle('active', b === next);
+        b.setAttribute('aria-checked', b === next ? 'true' : 'false');
+      });
+      hint.textContent = next.dataset.hint;
+    },
+  });
+  Object.defineProperty(group, 'disabled', {
+    get: () => buttons[0].disabled,
+    set(disabled) { buttons.forEach((b) => { b.disabled = !!disabled; }); },
+  });
+  buttons.forEach((b) => b.addEventListener('click', () => {
+    group.value = b.dataset.value;
+    group.dispatchEvent(new Event('change'));
+  }));
+}
+[els.bitrate, els.maxFps, els.maxSize, els.format].forEach(setupChoice);
+
 const LAST_VIEW_KEY = 'clevenrec.view';
 
 function showView(name) {
   if (!VIEWS[name]) return;
   VIEW_KEYS.forEach((key) => { VIEWS[key].hidden = key !== name; });
-  document.querySelectorAll('.nav-item').forEach((btn) => {
+  document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
     if (btn.dataset.view === name) btn.setAttribute('aria-current', 'page');
     else btn.removeAttribute('aria-current');
   });
@@ -142,10 +170,26 @@ function setNavBadge(name, text, label = '') {
   else badge.removeAttribute('aria-label');
 }
 
-document.querySelectorAll('.nav-item').forEach((btn) => {
+document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
   btn.addEventListener('click', () => showView(btn.dataset.view));
 });
 showView(localStorage.getItem(LAST_VIEW_KEY) || 'session');
+
+/* —— Aparência —— */
+
+const THEME_LABELS = { system: 'Tema do Windows', light: 'Tema claro', dark: 'Tema escuro' };
+let theme = 'system';
+
+function syncTheme(next) {
+  if (THEME_LABELS[next]) theme = next;
+  document.getElementById('themeLabel').textContent = THEME_LABELS[theme];
+}
+
+document.getElementById('btnTheme').addEventListener('click', async () => {
+  const order = Object.keys(THEME_LABELS);
+  syncTheme(await window.api.setTheme(order[(order.indexOf(theme) + 1) % order.length]));
+});
+window.api.getTheme().then(syncTheme).catch(() => {});
 
 /* —— Avisos —— */
 
@@ -176,15 +220,35 @@ function showErrorNotice(message, fallback, actions = []) {
   showNotice({ tone: 'error', title: title.trim() || fallback, text: rest.join('\n').trim(), actions });
 }
 
+window.api.onAppFailure(({ logPath, reloaded }) => showNotice({
+  tone: 'error',
+  title: reloaded ? 'A tela foi recarregada após uma falha' : 'Algo falhou, mas o Filink continua aberto',
+  text: 'Repita a última ação. Se voltar a acontecer, veja os detalhes.',
+  actions: [{ label: 'Ver detalhes', run: () => window.api.openPath(logPath) }],
+}));
+
+/** Uma falha inesperada vira resposta de erro: a tela nunca fica esperando para sempre. */
+async function settle(call) {
+  try {
+    return (await call) || { success: false };
+  } catch (err) {
+    return { success: false, message: String(err?.message || '').replace(/^Error invoking remote method '[^']*': (Error: )?/, '') };
+  }
+}
+
 async function runFileAction(action, target) {
   const result = await action(target);
   if (result && !result.success) showErrorNotice(result.message, 'Não foi possível abrir o arquivo.');
 }
 
 function showSavedNotice(result) {
+  let title = 'Gravação salva';
+  if (sessionError) title = 'A gravação foi interrompida; o que foi gravado está salvo';
+  else if (result.mergeOk === false) title = 'Vídeo salvo, mas sem o áudio sincronizado';
   showNotice({
-    title: result.mergeOk === false ? 'Vídeo salvo, mas sem o áudio sincronizado' : 'Gravação salva',
-    text: result.mergeOk === false ? `${result.message}\n${result.videoPath}` : result.videoPath,
+    tone: sessionError ? 'error' : '',
+    title,
+    text: [sessionError, result.mergeOk === false && result.message, result.videoPath].filter(Boolean).join('\n'),
     actions: [
       { label: 'Abrir vídeo', run: () => runFileAction(window.api.openPath, result.videoPath) },
       { label: 'Mostrar na pasta', run: () => runFileAction(window.api.showInFolder, result.videoPath) },
@@ -199,9 +263,12 @@ let connFeedback = { text: '', state: '' };
 let screenBehavior = 'keep'; // keep | default | off
 let isActive = false;
 let isPaused = false;
+let isStarting = false;
 let isFinalizing = false;
 let isConnecting = false;
 let sessionHadAudio = false;
+/** Por que a sessão caiu; o aviso de arquivo salvo não pode apagar isso. */
+let sessionError = '';
 let sessionAudioSource = 'none';
 let timerBaseElapsedMs = 0;
 let timerStartedAt = null;
@@ -216,20 +283,32 @@ const SCREEN_HINTS = {
 };
 
 const AUDIO_HINTS = {
-  none: 'Sem faixa de áudio — só o vídeo do scrcpy.',
-  'pc-desktop': 'Só áudio interno do computador (Desktop Audio no OBS).',
-  'pc-mic': 'Só microfone do computador (Mic/Aux no OBS).',
-  'pc-both': 'Áudio interno + microfone juntos no OBS — sync ao parar.',
-  phone: 'Áudio interno do celular via scrcpy — sem OBS.',
-  'phone-mic': 'Áudio do celular + microfone do PC (OBS) — mix ao encerrar.',
+  none: 'O vídeo fica sem som.',
+  'pc-desktop': 'O som que toca no computador. Usa o OBS.',
+  'pc-mic': 'O microfone do computador. Usa o OBS.',
+  'pc-both': 'O som do computador e o microfone, juntos. Usa o OBS.',
+  phone: 'O som que toca no celular. Não precisa do OBS.',
+  'phone-mic': 'O som do celular e o microfone do computador. Usa o OBS.',
 };
 
-const PAUSE_ICON = '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
-const RESUME_ICON = '<path d="M8 5v14l11-7z"/>';
-const STOP_BTN_HTML = `
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
-    Encerrar
-  `;
+function setStateIcon(id, name) {
+  const svg = document.getElementById(id);
+  if (svg.dataset.icon === name) return;
+  svg.dataset.icon = name;
+  svg.firstElementChild.setAttribute('href', `#icon-${name}`);
+}
+
+/** O ícone diz o estado (ou o que o botão fará) sem depender do texto. */
+function syncStateIcons() {
+  const session = mode === 'record' ? 'record' : 'mirror';
+  let state = isStarting ? 'busy' : 'ready';
+  if (isActive) state = isPaused ? 'pause' : session;
+  if (isFinalizing) state = 'busy';
+  setStateIcon('statusIcon', state);
+  setStateIcon('btnStartIcon', isStarting ? 'busy' : session);
+  setStateIcon('btnPauseIcon', isPaused ? 'resume' : 'pause');
+  setStateIcon('btnStopIcon', isFinalizing ? 'busy' : 'stop');
+}
 
 function connLabel() {
   return connection === 'wifi' ? 'Wi‑Fi' : 'USB';
@@ -265,7 +344,8 @@ function getDisplayElapsedMs() {
 
 function syncTimerDisplay() {
   const text = formatElapsed(getDisplayElapsedMs());
-  if (els.recClockTime) els.recClockTime.textContent = text;
+  // O relógio confere 5x por segundo, mas só redesenha quando o segundo muda.
+  if (els.recClockTime && els.recClockTime.textContent !== text) els.recClockTime.textContent = text;
   if (els.recClock) {
     const showClock = isActive && mode === 'record';
     els.recClock.hidden = !showClock;
@@ -321,8 +401,8 @@ function updateSessionCopy() {
 
   if (els.modeHint) {
     els.modeHint.textContent = isRecord
-      ? 'Gravar salva um arquivo no PC.'
-      : 'Capturar só espelha a tela — sem arquivo, sem OBS.';
+      ? 'Mostra a tela do celular e salva um vídeo no PC.'
+      : 'Mostra a tela do celular no PC, sem salvar arquivo.';
   }
 
   if (els.qualityTitle) {
@@ -330,25 +410,25 @@ function updateSessionCopy() {
   }
   if (els.qualityHint) {
     els.qualityHint.textContent = isRecord
-      ? 'Bitrate, FPS e resolução do vídeo gravado pelo scrcpy.'
-      : 'Afeta só o espelhamento na tela — nada é salvo.';
+      ? 'Mais qualidade gera arquivos maiores.'
+      : 'Vale só para a imagem na tela.';
   }
 
   if (els.hintText) {
     if (!isRecord) {
       els.hintText.textContent = `Capturar via ${connLabel()}: espelha a tela, sem arquivo.`;
     } else if (audio === 'pc-desktop') {
-      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo + áudio interno do PC → sync.`;
+      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo e som do computador.`;
     } else if (audio === 'pc-mic') {
-      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo + microfone do PC → sync.`;
+      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo e microfone do computador.`;
     } else if (audio === 'pc-both') {
-      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo + interno e microfone → sync.`;
+      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo, som do computador e microfone.`;
     } else if (audio === 'phone') {
-      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo + áudio interno do celular.`;
+      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo e som do celular.`;
     } else if (audio === 'phone-mic') {
-      els.hintText.textContent = `Gravar via ${connLabel()}: celular + microfone do PC → mix.`;
+      els.hintText.textContent = `Gravar via ${connLabel()}: vídeo, som do celular e microfone do computador.`;
     } else {
-      els.hintText.textContent = `Gravar via ${connLabel()}: só vídeo scrcpy.`;
+      els.hintText.textContent = `Gravar via ${connLabel()}: só vídeo, sem som.`;
     }
   }
 
@@ -357,17 +437,17 @@ function updateSessionCopy() {
     const isResult = /^(Salvo:|Pronto:|Vídeo salvo|Próximo:)/.test(current);
     if (!isResult) {
       if (audio === 'pc-desktop') {
-        els.filePath.textContent = 'Ao encerrar: junta vídeo + áudio interno (−sync)';
+        els.filePath.textContent = 'Ao encerrar, o vídeo e o som são juntados num só arquivo.';
       } else if (audio === 'pc-mic') {
-        els.filePath.textContent = 'Ao encerrar: junta vídeo + microfone (−sync)';
+        els.filePath.textContent = 'Ao encerrar, o vídeo e o som são juntados num só arquivo.';
       } else if (audio === 'pc-both') {
-        els.filePath.textContent = 'Ao encerrar: junta vídeo + interno e microfone (−sync)';
+        els.filePath.textContent = 'Ao encerrar, o vídeo e o som são juntados num só arquivo.';
       } else if (audio === 'phone-mic') {
-        els.filePath.textContent = 'Ao encerrar: mistura celular + microfone (−sync)';
+        els.filePath.textContent = 'Ao encerrar, o vídeo e o som são juntados num só arquivo.';
       } else if (audio === 'phone') {
-        els.filePath.textContent = 'Ao encerrar: guarda vídeo com áudio do celular';
+        els.filePath.textContent = 'Ao encerrar, o vídeo é salvo nesta pasta.';
       } else {
-        els.filePath.textContent = 'Ao encerrar: guarda só o vídeo scrcpy';
+        els.filePath.textContent = 'Ao encerrar, o vídeo é salvo nesta pasta.';
       }
     }
   }
@@ -430,7 +510,7 @@ function updateWifiFieldUI() {
   els.wifiAddress.setAttribute('aria-invalid', 'false');
 
   if (parsed.empty) {
-    els.wifiHint.textContent = 'Digite só o IP. Na 1ª vez, USB + Depuração para autorizar (tcpip 5555).';
+    els.wifiHint.textContent = 'Na primeira vez, conecte por USB com a depuração ativa para autorizar.';
     if (els.btnConnectWifi) els.btnConnectWifi.disabled = isActive || isConnecting;
     return;
   }
@@ -616,6 +696,7 @@ function applyModeUI() {
   updateSessionCopy();
   syncAudioUI();
   syncScreenUI();
+  syncStateIcons();
 }
 
 function applyConnectionUI({ preserveStatus = false } = {}) {
@@ -642,6 +723,9 @@ function applyConnectionUI({ preserveStatus = false } = {}) {
 }
 
 function setControlsEnabled(enabled) {
+  // Antes do bloqueio: estas duas liberam os próprios botões enquanto a sessão não está ativa.
+  syncAudioUI();
+  syncScreenUI();
   [
     els.modeCapture, els.modeRecord, els.connUsb, els.connWifi, els.wifiAddress,
     els.btnClearWifi, els.btnConnectWifi, els.bitrate, els.maxFps, els.maxSize, els.format,
@@ -650,15 +734,6 @@ function setControlsEnabled(enabled) {
   ].forEach((el) => {
     if (el) el.disabled = !enabled;
   });
-  // O filtro de Arquivos não é ajuste de captura: continua livre durante a gravação.
-  document.querySelectorAll('.view:not(#transferPanel) .phy-select').forEach((wrap) => {
-    const trigger = wrap.querySelector('.phy-select-trigger');
-    const select = wrap.querySelector('select');
-    if (trigger) trigger.disabled = !enabled || !!select?.disabled;
-    wrap.classList.toggle('is-disabled', !enabled);
-  });
-  syncAudioUI();
-  syncScreenUI();
   if (enabled) pumpThumbs();
 }
 
@@ -853,9 +928,6 @@ enhancePhysicalSelects();
 function setPauseButtonUI(paused) {
   if (!els.btnPause) return;
   if (els.btnPauseLabel) els.btnPauseLabel.textContent = paused ? 'Retomar' : 'Pausar';
-  if (els.btnPauseIcon) {
-    els.btnPauseIcon.innerHTML = paused ? RESUME_ICON : PAUSE_ICON;
-  }
 }
 
 function setFinalizeUI(phasePayload = {}) {
@@ -863,9 +935,9 @@ function setFinalizeUI(phasePayload = {}) {
   const phase = phasePayload.phase || 'stopping';
   const label = phasePayload.label
     || (phase === 'syncing'
-      ? 'SINCRONIZANDO (COMPLETO)'
+      ? 'SINCRONIZANDO'
       : phase === 'joining'
-        ? 'JUNTANDO SEGMENTOS'
+        ? 'JUNTANDO PARTES'
         : 'ENCERRANDO');
 
   if (els.statusPill) {
@@ -893,11 +965,12 @@ function setFinalizeUI(phasePayload = {}) {
   if (els.btnStop) {
     els.btnStop.classList.add('visible');
     els.btnStop.disabled = true;
-    if (phase === 'syncing') els.btnStop.textContent = 'Sync completo…';
-    else if (phase === 'joining') els.btnStop.textContent = 'Juntando…';
-    else els.btnStop.textContent = 'Encerrando…';
+    if (phase === 'syncing') els.btnStopLabel.textContent = 'Sincronizando…';
+    else if (phase === 'joining') els.btnStopLabel.textContent = 'Juntando…';
+    else els.btnStopLabel.textContent = 'Encerrando…';
   }
   if (els.btnStart) els.btnStart.style.display = 'none';
+  syncStateIcons();
 
   if (els.filePath) {
     els.filePath.classList.remove('is-ok', 'is-warn');
@@ -905,7 +978,7 @@ function setFinalizeUI(phasePayload = {}) {
       || (phase === 'syncing'
         ? 'Sincronizando sem cortar vídeo nem áudio…'
         : phase === 'joining'
-          ? 'Juntando segmentos…'
+          ? 'Juntando as partes da gravação…'
           : 'Encerrando a captura…');
   }
 }
@@ -916,11 +989,7 @@ function applyStopResult(result = {}) {
   if (els.filePath) {
     els.filePath.classList.remove('is-ok', 'is-warn');
     if (result.videoPath) {
-      let prefix = 'Salvo: ';
-      if (result.synced && result.complete !== false) prefix = 'Salvo (sync completo): ';
-      else if (result.synced) prefix = 'Salvo (sync): ';
-      else if (result.mergeOk === false) prefix = 'Salvo (sem sync): ';
-      els.filePath.textContent = prefix + result.videoPath;
+      els.filePath.textContent = `Salvo: ${result.videoPath}`;
       els.filePath.classList.add(result.mergeOk === false ? 'is-warn' : 'is-ok');
       showSavedNotice(result);
     } else {
@@ -928,9 +997,9 @@ function applyStopResult(result = {}) {
     }
   }
   if (els.statusText && result.mergeOk === false) {
-    els.statusText.textContent = 'Salvo · sync incompleto';
+    els.statusText.textContent = 'Salvo sem sincronizar o áudio';
   } else if (els.statusText && result.synced) {
-    els.statusText.textContent = 'Pronto · sync completo';
+    els.statusText.textContent = 'Gravação salva';
   }
   if (els.hintText && result.message) {
     els.hintText.textContent = result.message;
@@ -944,6 +1013,7 @@ function setActiveState(active, info = {}) {
   setControlsEnabled(!active && !isFinalizing);
 
   if (active) {
+    sessionError = '';
     if (els.hintText) els.hintText.textContent = 'Ajustes bloqueados até encerrar a sessão.';
     els.statusPill.classList.add('active');
     els.statusPill.classList.toggle('paused', isPaused);
@@ -969,6 +1039,8 @@ function setActiveState(active, info = {}) {
     }
     els.btnStop.classList.add('visible');
     els.btnStop.disabled = false;
+    els.btnStopLabel.textContent = 'Encerrar';
+    syncStateIcons();
 
     if (mode === 'record') {
       if (isPaused) {
@@ -1058,12 +1130,14 @@ async function switchConnection(next) {
     'busy'
   );
 
-  const result = await window.api.activateConnection({
+  els.btnStart.disabled = true;
+  const result = await settle(window.api.activateConnection({
     connection: next,
     wifiAddress: getWifiAddressForApi(),
-  });
+  }));
 
   isConnecting = false;
+  els.btnStart.disabled = false;
   window.api.saveSettings(getSettings());
 
   if (result.wifiAddress && els.wifiAddress) {
@@ -1175,6 +1249,7 @@ els.btnFolder.addEventListener('click', async () => {
   const result = await window.api.chooseFolder();
   if (result) {
     els.recordDir.value = result.dir;
+    els.recordDir.title = result.dir;
     els.filePath.textContent = 'Próximo: ' + result.preview;
   }
 });
@@ -1207,12 +1282,17 @@ els.btnStart.addEventListener('click', async () => {
 
   hideNotice();
   els.btnStart.disabled = true;
+  isStarting = true;
   els.btnStartLabel.textContent = 'Iniciando…';
+  els.statusText.textContent = 'Iniciando…';
+  syncStateIcons();
 
   const settings = getSettings();
   sessionAudioSource = settings.mode === 'record' ? settings.audioSource : 'none';
   sessionHadAudio = usesObsAudio(sessionAudioSource);
-  const result = await window.api.startRecording(settings);
+  setControlsEnabled(false);
+  const result = await settle(window.api.startRecording(settings));
+  isStarting = false;
 
   if (result.success) {
     setActiveState(true, result);
@@ -1223,6 +1303,7 @@ els.btnStart.addEventListener('click', async () => {
       { label: 'Tentar de novo', run: () => pressIfAvailable(els.btnStart) },
     ]);
     els.btnStart.disabled = false;
+    setControlsEnabled(true);
     applyModeUI();
   }
 });
@@ -1270,7 +1351,7 @@ els.btnStop.addEventListener('click', async () => {
     needsAudioSync: usesObsAudio(sessionAudioSource),
   });
 
-  const result = await window.api.stopRecording();
+  const result = await settle(window.api.stopRecording());
 
   if (result.success) {
     applyStopResult(result);
@@ -1286,7 +1367,7 @@ els.btnStop.addEventListener('click', async () => {
 
   els.btnStop.disabled = false;
   if (els.btnPause) els.btnPause.disabled = false;
-  els.btnStop.innerHTML = STOP_BTN_HTML;
+  els.btnStopLabel.textContent = 'Encerrar';
 });
 
 window.api.onRecordingStarted((data) => {
@@ -1330,6 +1411,7 @@ window.api.onRecordingStopped((data) => {
 });
 
 window.api.onRecordingError((msg) => {
+  sessionError = String(msg || 'A sessão foi interrompida.');
   showErrorNotice(msg, 'A sessão foi interrompida.');
   isFinalizing = false;
   setActiveState(false);
@@ -1458,7 +1540,7 @@ function showRemoteInfo(info) {
 }
 
 window.api.getStatus().then((status) => {
-  if (status.recordDir) els.recordDir.value = status.recordDir;
+  if (status.recordDir) els.recordDir.value = els.recordDir.title = status.recordDir;
   if (status.settings) {
     const s = status.settings;
     mode = s.mode || 'capture';
@@ -1734,7 +1816,7 @@ async function switchFilesSource(next, path = '') {
   filesSource = next;
   transferEntries = [];
   resetTransferFilters();
-  els.transferList.replaceChildren();
+  setListContent([]);
   clearTransferPick({ skipHint: true });
   syncFilesSourceButtons();
   if (filesSource === 'pc') {
@@ -2402,8 +2484,25 @@ function describePicked() {
   ].filter(Boolean).join(' · ');
 }
 
+/** Linhas à vista, na ordem e por caminho: procurar no DOM a cada clique pesa em pastas grandes. */
+let listRows = [];
+let rowByPath = new Map();
+/** Linhas marcadas (selecionadas ou com o foco) na última atualização. */
+let markedRows = new Set();
+
+/** Único lugar que troca o conteúdo da lista: o índice acompanha sempre. */
+function setListContent(rows, message = null) {
+  listRows = rows;
+  rowByPath = new Map(rows.map((li) => [li.dataset.path, li]));
+  markedRows = new Set();
+  const fragment = document.createDocumentFragment();
+  fragment.append(...(message ? [message] : []));
+  rows.forEach((li) => fragment.append(li));
+  els.transferList.replaceChildren(fragment);
+}
+
 function transferRows() {
-  return [...els.transferList.querySelectorAll('li[data-path]')];
+  return listRows;
 }
 
 function pickedFromEntry(entry, path) {
@@ -2421,14 +2520,20 @@ function syncTransferSelection({ previewDelay = 0, keepPreview = false, skipHint
   const rows = transferRows();
   transferSelected = transferPicked.size === 1 ? [...transferPicked.values()][0] : null;
   els.transferList.removeAttribute('aria-activedescendant');
-  rows.forEach((li) => {
+  const focusRow = rowByPath.get(transferFocusPath);
+  const marked = new Set([...transferPicked.keys()].map((path) => rowByPath.get(path)).filter(Boolean));
+  if (focusRow) marked.add(focusRow);
+  // Só toca nas linhas que mudaram: numa pasta grande, o resto é trabalho perdido.
+  new Set([...markedRows, ...marked]).forEach((li) => {
     const selected = transferPicked.has(li.dataset.path);
-    const focused = li.dataset.path === transferFocusPath;
-    li.classList.toggle('is-selected', selected);
-    li.classList.toggle('is-focused', focused);
-    li.setAttribute('aria-selected', selected ? 'true' : 'false');
-    if (focused) els.transferList.setAttribute('aria-activedescendant', li.id);
+    if (li.classList.contains('is-selected') !== selected) {
+      li.classList.toggle('is-selected', selected);
+      li.setAttribute('aria-selected', selected ? 'true' : 'false');
+    }
+    li.classList.toggle('is-focused', li === focusRow);
   });
+  markedRows = marked;
+  if (focusRow) els.transferList.setAttribute('aria-activedescendant', focusRow.id);
   els.transferList.classList.toggle('has-selection', transferPicked.size > 0);
   els.transferSelectAll.disabled = !rows.length;
   els.transferSelectAll.checked = rows.length > 0 && transferPicked.size === rows.length;
@@ -2784,8 +2889,7 @@ function syncDetailsPanel(delay = 0) {
     resetDetails();
     return;
   }
-  const entry = transferSelected
-    && transferRows().find((li) => li.dataset.path === transferSelected.path)?.transferEntry;
+  const entry = transferSelected && rowByPath.get(transferSelected.path)?.transferEntry;
   if (entry) showItemDetails(entry, transferSelected.path, delay);
   else if (transferPicked.size) showMultiDetails();
   else showFolderOverview();
@@ -2917,7 +3021,7 @@ function setFilesView(mode) {
   syncFilesView();
   if (!transferEntries.length) return;
   renderTransferList(transferEntries, transferCurrentPath, { quiet: true });
-  transferRows().find((li) => li.dataset.path === transferFocusPath)?.scrollIntoView({ block: 'nearest' });
+  rowByPath.get(transferFocusPath)?.scrollIntoView({ block: 'nearest' });
 }
 
 els.filesView.addEventListener('click', (e) => {
@@ -2926,34 +3030,50 @@ els.filesView.addEventListener('click', (e) => {
 });
 syncFilesView();
 
-function appendTransferEntry(entry, currentPath) {
-  const li = document.createElement('li');
+const rowTemplate = document.createElement('li');
+rowTemplate.setAttribute('role', 'option');
+rowTemplate.setAttribute('aria-selected', 'false');
+rowTemplate.innerHTML = '<span class="xfer-check" aria-hidden="true"></span><span class="xfer-icon" aria-hidden="true"></span><span class="xfer-name"></span><span class="xfer-date"></span><span class="xfer-type"></span><span class="xfer-size"></span>';
+/** Ícone de cada tipo, lido do texto SVG uma única vez. */
+const iconNodes = new Map();
+
+function cloneIcon(cat, entry) {
+  if (!iconNodes.has(cat)) {
+    const holder = document.createElement('template');
+    holder.innerHTML = transferIconFor(entry);
+    iconNodes.set(cat, holder.content);
+  }
+  return iconNodes.get(cat).cloneNode(true);
+}
+
+function makeTransferRow(entry, currentPath, index) {
+  const li = rowTemplate.cloneNode(true);
+  const [, icon, name, date, type, size] = li.children;
   const cat = categorizeEntry(entry);
   li.className = entry.isDir ? 'is-dir' : `is-file is-${cat}`;
-  li.id = `xfer-item-${els.transferList.childElementCount}`;
+  li.id = `xfer-item-${index}`;
   li.transferEntry = entry;
   li.dataset.name = entry.name;
   li.dataset.path = entryFullPath(entry, currentPath);
   li.dataset.dir = entry.isDir ? '1' : '0';
   li.dataset.cat = cat;
-  li.setAttribute('role', 'option');
-  li.innerHTML = `
-    <span class="xfer-check" aria-hidden="true"></span>
-    <span class="xfer-icon" aria-hidden="true">${transferIconFor(entry)}</span>
-    <span class="xfer-name"></span>
-    <span class="xfer-date"></span>
-    <span class="xfer-type"></span>
-    <span class="xfer-size"></span>
-  `;
+  icon.append(cloneIcon(cat, entry));
+  name.textContent = entry.name;
+  date.textContent = formatModified(entry.modified);
+  type.textContent = kindLabel(entry);
+  size.textContent = entry.isDir ? '' : formatSize(entry.size);
+  if (filesView === 'grid') prepareThumb(li);
+  return li;
+}
+
+/** A dica só é montada quando o mouse chega ao item. */
+els.transferList.addEventListener('pointerover', (e) => {
+  const li = e.target.closest('li[data-path]');
+  if (!li || li.title) return;
+  const entry = li.transferEntry;
   const modified = entry.modified ? DATE_FORMATS.short.format(entry.modified) : '';
   li.title = [entry.name, [kindLabel(entry), entry.isDir ? '' : formatSize(entry.size)].filter(Boolean).join(' · '), modified && `Modificado em ${modified}`].filter(Boolean).join('\n');
-  li.querySelector('.xfer-name').textContent = entry.name;
-  li.querySelector('.xfer-date').textContent = formatModified(entry.modified);
-  li.querySelector('.xfer-type').textContent = kindLabel(entry);
-  li.querySelector('.xfer-size').textContent = entry.isDir ? '' : formatSize(entry.size);
-  els.transferList.appendChild(li);
-  if (filesView === 'grid') prepareThumb(li);
-}
+});
 
 /** Estado vazio ou de erro: diz o que houve e oferece o próximo passo. */
 function showListMessage(title, text = '', actions = []) {
@@ -2972,7 +3092,7 @@ function showListMessage(title, text = '', actions = []) {
     btn.addEventListener('click', run);
     return btn;
   }));
-  els.transferList.replaceChildren(li);
+  setListContent([], li);
 }
 
 function showListFailure(title, message) {
@@ -2997,7 +3117,7 @@ function renderTransferList(entries = [], currentPath, { quiet = false } = {}) {
   const nextPath = currentPath || transferCurrentPath;
   const samePlace = nextPath === transferCurrentPath;
   const versionOf = () => {
-    const e = transferSelected && transferRows().find((li) => li.dataset.path === transferSelected.path)?.transferEntry;
+    const e = transferSelected && rowByPath.get(transferSelected.path)?.transferEntry;
     return e ? [transferSelected.path, e.size, e.modified].join('|') : '';
   };
   const before = quiet ? versionOf() : '';
@@ -3027,8 +3147,7 @@ function renderTransferList(entries = [], currentPath, { quiet = false } = {}) {
 
   thumbObserver.disconnect();
   thumbQueue.clear();
-  els.transferList.replaceChildren();
-  visible.forEach((entry) => appendTransferEntry(entry, transferCurrentPath));
+  setListContent(visible.map((entry, index) => makeTransferRow(entry, transferCurrentPath, index)));
   if (!transferEntries.length) {
     if (filesSource === 'pc') showListMessage('Pasta vazia');
     else {
@@ -3057,9 +3176,9 @@ function renderTransferList(entries = [], currentPath, { quiet = false } = {}) {
   transferPendingNames = null;
   const chosen = pending
     ? rows.filter((li) => pending.includes(li.dataset.name))
-    : rows.filter((li) => transferPicked.has(li.dataset.path));
+    : rows.filter((li) => transferPicked.size && transferPicked.has(li.dataset.path));
   transferPicked = new Map(chosen.map((li) => [li.dataset.path, pickedFromEntry(li.transferEntry, li.dataset.path)]));
-  if (!rows.some((li) => li.dataset.path === transferFocusPath) || pending) {
+  if (!rowByPath.has(transferFocusPath) || pending) {
     transferFocusPath = chosen[0]?.dataset.path || '';
     transferAnchorPath = transferFocusPath;
   }
@@ -3145,7 +3264,8 @@ async function refreshTransferList(options = {}) {
     }
     setFilesPhoneReady(true);
     els.transferPath.value = clampToFilesRoot(result.path);
-    els.transferDevice.textContent = `${result.serial || 'Celular'} · sincronizado`;
+    els.transferDevice.textContent = `Sincronizado · ${result.serial || 'Celular'}`;
+    els.transferDevice.title = els.transferDevice.textContent;
     renderTransferList(result.entries || [], els.transferPath.value);
   } catch (err) {
     setTransferHint(err?.message || 'Erro ao listar pasta.');

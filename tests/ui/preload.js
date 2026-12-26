@@ -8,7 +8,7 @@ const base = [
   { name: 'foto.png', isDir: false, size: 2e6, modified: now - day * 2 },
   { name: 'nota.pdf', isDir: false, size: 3e5, modified: now },
 ];
-window.phone = { files: [...base], missing: '', lists: 0, thumbs: [] };
+window.phone = { on: {}, api: null, files: [...base], missing: '', lists: 0, thumbs: [] };
 const impl = {
   transferDevices: async () => ({ success: true, serial: 'T', devices: [{ serial: 'T' }] }),
   transferRoots: async () => ({ success: true, roots: [{ id: 'internal', path: '/sdcard' }] }),
@@ -27,6 +27,7 @@ const impl = {
   pcRoots: async () => ({ success: true, roots: [{ id: 'd', label: 'Downloads', path: 'C:\\U\\Downloads' }] }),
   pcList: async ({ path }) => ({ success: true, path, entries: [] }),
 };
+window.phone.api = impl;
 window.api = new Proxy({}, {
-  get: (_, key) => (key.startsWith('on') ? () => {} : async (...args) => (impl[key] ? impl[key](...args) : { success: false })),
+  get: (_, key) => (key.startsWith('on') ? (cb) => { window.phone.on[key] = cb; } : async (...args) => (impl[key] ? impl[key](...args) : { success: false })),
 });

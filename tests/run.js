@@ -8,11 +8,11 @@ const root = path.join(__dirname, '..');
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'clevenrec-ui-'));
 const env = { ...process.env, CLEVENREC_TEST_DATA: testData };
 delete env.ELECTRON_RUN_AS_NODE;
-const sources = ['main', 'preload', 'renderer', 'remote-server', 'media-server', 'device-paths'];
+const sources = ['main', 'crash-guard', 'preload', 'renderer', 'remote-server', 'media-server', 'device-paths'];
 const steps = [
   ...sources.map((name) => [`sintaxe ${name}.js`, process.execPath, ['--check', `${name}.js`]]),
   ['lógica e servidores', process.execPath, ['--test', 'tests/unit.test.js']],
-  ['interface', require('electron'), ['tests/ui/main.js']],
+  ['interface', require('electron'), ['tests/ui/boot.js']],
 ];
 
 function run([name, command, args]) {

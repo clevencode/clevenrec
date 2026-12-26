@@ -7,6 +7,7 @@ const path = require('path');
 const device = require('../device-paths');
 const { startMediaServer, resolveUnderRoots } = require('../media-server');
 const { startRemoteServer } = require('../remote-server');
+const { installCrashGuard } = require('../crash-guard');
 
 test('caminhos do celular: só armazenamento, sem escapar com ..', () => {
   for (const ok of ['/sdcard', '/sdcard/', '/sdcard/Download/a b', '/storage/ABCD-1234/x', '/storage/emulated/0']) {
@@ -90,4 +91,63 @@ test('servidores locais', async (t) => {
     assert.equal(started, 0);
   });
   assert.equal(resolveUnderRoots(`${dir}-outra`, roots), null);
+});
+
+/** App e janela simulados: conta o que a pessoa veria. */
+function crashScene(t, { visible = true, answer = 2 } = {}) {
+  const { EventEmitter } = require('events');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(console, 'error', () => {});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filink-falha-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const seen = { notices: [], dialogs: [], reloads: 0, relaunch: 0, exit: null, visible };
+  const app = Object.assign(new EventEmitter(), {
+    getPath: () => dir, whenReady: async () => {}, relaunch: () => { seen.relaunch += 1; }, exit: (code) => { seen.exit = code; },
+  });
+  const contents = Object.assign(new EventEmitter(), {
+    isCrashed: () => false, send: (_channel, data) => seen.notices.push(data), reload: () => { seen.reloads += 1; contents.emit('did-finish-load'); },
+  });
+  const win = { isDestroyed: () => false, isVisible: () => seen.visible, webContents: contents };
+  const proc = new EventEmitter();
+  installCrashGuard({ app, proc, shell: { openPath: async () => '' }, getWindow: () => win, dialog: { showMessageBox: async (o) => { seen.dialogs.push(o.message); return { response: answer }; } } });
+  const settle = () => new Promise((resolve) => { setImmediate(() => setImmediate(resolve)); });
+  return { seen, app, contents, proc, settle, log: () => fs.readFileSync(path.join(dir, 'filink-erros.log'), 'utf8') };
+}
+
+test('falha com o app aberto: aviso na tela e detalhe no registro, sem janela', async (t) => {
+  const s = crashScene(t);
+  s.proc.emit('uncaughtException', new Error('EPERM teste'));
+  s.proc.emit('unhandledRejection', new Error('rede teste'));
+  await s.settle();
+  assert.equal(s.seen.notices.length, 1);
+  assert.deepEqual(s.seen.dialogs, []);
+  assert.match(s.log(), /EPERM teste[^]*rede teste/);
+});
+
+test('falha ao abrir: só pergunta se a janela não aparecer, e deixa tentar de novo', async (t) => {
+  const recovered = crashScene(t, { visible: false });
+  recovered.proc.emit('uncaughtException', new Error('x'));
+  recovered.seen.visible = true;
+  t.mock.timers.tick(5000);
+  await recovered.settle();
+  assert.deepEqual([recovered.seen.dialogs.length, recovered.seen.notices.length], [0, 1]);
+  t.mock.timers.reset();
+  t.mock.restoreAll();
+  const stuck = crashScene(t, { visible: false, answer: 0 });
+  stuck.proc.emit('uncaughtException', new Error('x'));
+  stuck.proc.emit('uncaughtException', new Error('y'));
+  t.mock.timers.tick(5000);
+  await stuck.settle();
+  assert.deepEqual([stuck.seen.dialogs, stuck.seen.relaunch, stuck.seen.exit], [['O Filink não conseguiu abrir'], 1, 0]);
+});
+
+test('tela que cai: volta sozinha até 2 vezes, depois pergunta', async (t) => {
+  const s = crashScene(t);
+  for (const reloads of [1, 2, 2]) {
+    s.app.emit('render-process-gone', {}, s.contents, { reason: 'crashed', exitCode: 1 });
+    await s.settle();
+    assert.equal(s.seen.reloads, reloads);
+  }
+  assert.deepEqual([s.seen.notices.length, s.seen.dialogs.length], [2, 1]);
+  assert.equal(s.seen.notices[0].reloaded, true);
 });

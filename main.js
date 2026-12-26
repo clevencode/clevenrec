@@ -1,4 +1,10 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, screen, nativeTheme } = require('electron');
+const { installCrashGuard } = require('./crash-guard');
+
+let mainWindow = null;
+// Antes dos outros módulos: uma falha ao carregá-los também tem de ser tratada.
+installCrashGuard({ app, dialog, shell, getWindow: () => mainWindow });
+
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -28,7 +34,6 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-let mainWindow;
 let splashWindow = null;
 let scrcpyProcess = null;
 let allowWindowClose = false;
@@ -333,7 +338,7 @@ function isObsProcessRunning() {
   }
 }
 
-/** Garante WebSocket ligado (uma vez) para o ClevenRec conectar sem intervenção. */
+/** Garante WebSocket ligado (uma vez) para o Filink conectar sem intervenção. */
 function getObsWebsocketConfigPath() {
   const appData = process.env.APPDATA || '';
   if (!appData) return null;
@@ -507,7 +512,7 @@ async function ensureObsReady({ timeoutMs = 45000 } = {}) {
     message:
       'OBS não respondeu a tempo.\n\n' +
       'Se for a 1ª vez: abra o OBS → Tools → WebSocket Server Settings → Enable → OK, ' +
-      'feche o OBS e tente de novo. O ClevenRec passa a abri-lo sozinho.',
+      'feche o OBS e tente de novo. O Filink passa a abri-lo sozinho.',
   };
 }
 
@@ -555,7 +560,7 @@ async function closeObsIfLaunchedByApp() {
   }
 
   await quitObsProcess(pid);
-  console.log('OBS fechado (foi aberto pelo ClevenRec).');
+  console.log('OBS fechado (foi aberto pelo Filink).');
 }
 
 const config = {
@@ -627,7 +632,7 @@ function createSplash() {
     alwaysOnTop: true,
     center: true,
     show: false,
-    backgroundColor: '#0a0a0a',
+    backgroundColor: windowBackground(),
     icon: APP_ICON,
     webPreferences: {
       nodeIntegration: false,
@@ -645,6 +650,24 @@ const WINDOW_DEFAULT = { width: 1200, height: 820 };
 
 function windowStatePath() {
   return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+const THEMES = ['system', 'light', 'dark'];
+
+/** Fundo da janela antes de a página pintar (mesmos valores de --bg). */
+function windowBackground() {
+  return nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#f3f3f3';
+}
+
+/** O tema escolhido vale para tudo: página, barra de título e diálogos do Windows. */
+function loadTheme() {
+  try {
+    const { theme } = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'));
+    if (THEMES.includes(theme)) nativeTheme.themeSource = theme;
+  } catch (_) {
+    /* primeira execução: segue o Windows */
+  }
+  nativeTheme.on('updated', () => mainWindow?.setBackgroundColor(windowBackground()));
 }
 
 /** Último tamanho/posição; ignora posições em monitores que já não existem. */
@@ -668,6 +691,7 @@ function saveWindowState() {
     fs.writeFileSync(windowStatePath(), JSON.stringify({
       bounds: mainWindow.getNormalBounds(),
       maximized: mainWindow.isMaximized(),
+      theme: nativeTheme.themeSource,
     }));
   } catch (err) {
     console.warn('Falha ao guardar estado da janela:', err.message);
@@ -682,7 +706,7 @@ async function closeAfterPendingWork() {
     if (activeTransferProc) {
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'warning',
-        title: 'ClevenRec',
+        title: 'Filink',
         message: 'Há uma transferência em andamento',
         detail: 'Se sair agora, o arquivo atual fica incompleto.',
         buttons: ['Continuar transferindo', 'Interromper e sair'],
@@ -696,9 +720,9 @@ async function closeAfterPendingWork() {
     if (isRecording && !isFinalizing && sessionMode === 'record') {
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'warning',
-        title: 'ClevenRec',
+        title: 'Filink',
         message: 'Há uma gravação em andamento',
-        detail: 'O ClevenRec pode encerrar, salvar o arquivo e fechar em seguida.',
+        detail: 'O Filink pode encerrar, salvar o arquivo e fechar em seguida.',
         buttons: ['Salvar e sair', 'Continuar gravando'],
         defaultId: 0,
         cancelId: 1,
@@ -732,8 +756,8 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js')
     },
     autoHideMenuBar: true,
-    title: 'ClevenRec',
-    backgroundColor: '#0a0a0a',
+    title: 'Filink',
+    backgroundColor: windowBackground(),
     icon: APP_ICON
   });
 
@@ -1750,8 +1774,8 @@ function getStatusPayload() {
 
 const FINALIZE_PHASE_LABEL = {
   stopping: 'ENCERRANDO',
-  joining: 'JUNTANDO SEGMENTOS',
-  syncing: 'SINCRONIZANDO (COMPLETO)',
+  joining: 'JUNTANDO PARTES',
+  syncing: 'SINCRONIZANDO',
 };
 
 function formatSyncClock(sec) {
@@ -1823,6 +1847,7 @@ app.whenReady().then(async () => {
 
   initRuntimePaths();
   loadPersistedSettings();
+  loadTheme();
   createSplash();
   createWindow();
   initAutoUpdater();
@@ -2079,7 +2104,7 @@ function buildScrcpyArgs(serial, recordPath) {
     scrcpyArgs.push('--max-size', config.maxSize);
   }
   scrcpyArgs.push('--video-bit-rate', config.bitrate);
-  scrcpyArgs.push('--window-title', 'ClevenRec');
+  scrcpyArgs.push('--window-title', 'Filink');
 
   if (recordPath) {
     scrcpyArgs.push('--record', recordPath);
@@ -2745,10 +2770,10 @@ async function finishSession() {
         audioDur: merge.audioDur,
         finalDur: merge.finalDur,
         message: audioSrc === 'phone-mic'
-          ? `Pronto: sync completo celular+mic.${durNote}`
+          ? `Pronto: som do celular e microfone sincronizados com o vídeo.${durNote}`
           : (obsAudioWarning
-            ? `Pronto: sync completo.${durNote} Aviso: ${obsAudioWarning}`
-            : `Pronto: sync completo — nenhum lado cortado.${durNote}`),
+            ? `Pronto: som e vídeo sincronizados.${durNote} Aviso: ${obsAudioWarning}`
+            : `Pronto: som e vídeo sincronizados.${durNote}`),
         videoPath: syncedPath,
       };
     } else {
@@ -3510,7 +3535,7 @@ ipcMain.handle('transfer-resolve-conflicts', async (_event, payload = {}) => saf
   const shown = conflicts.slice(0, 5).join('\n');
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: 'warning',
-    title: 'ClevenRec',
+    title: 'Filink',
     message: conflicts.length === 1
       ? `“${conflicts[0]}” já existe no destino`
       : `${conflicts.length} itens já existem no destino`,
@@ -3921,6 +3946,15 @@ ipcMain.handle('file-thumb', async (_event, payload = {}) => safeIpc(async () =>
   });
   return bytes?.length ? { success: true, mime, bytes } : { success: false };
 }, 'Falha na miniatura'));
+
+ipcMain.handle('get-theme', () => nativeTheme.themeSource);
+
+ipcMain.handle('set-theme', (_event, theme) => {
+  if (!THEMES.includes(theme)) return nativeTheme.themeSource;
+  nativeTheme.themeSource = theme;
+  saveWindowState();
+  return theme;
+});
 
 ipcMain.handle('get-app-version', () => app.getVersion());
 

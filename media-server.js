@@ -192,28 +192,29 @@ function browserHtml(port) {
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>ClevenRec · Mídia PC</title>
+<title>Filink · Mídia PC</title>
 <style>
-  :root { color-scheme: dark; --bg:#0a0a0a; --panel:#121212; --text:#f2f2f2; --muted:#9b9b9b; --accent:#ffffff; }
+  :root { color-scheme: dark; --bg:#0a0a0a; --panel:#131313; --hover:#202020; --line:#2a2a2a; --text:#f2f2f2; --muted:#a3a3a3; --accent:#ffffff; --on-accent:#0a0a0a; }
+  @media (prefers-color-scheme: light) { :root { color-scheme: light; --bg:#f3f3f3; --panel:#ffffff; --hover:#ebebeb; --line:#dedede; --text:#141414; --muted:#565656; --accent:#141414; --on-accent:#ffffff; } }
   * { box-sizing: border-box; }
   body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:16px 20px; border-bottom:1px solid #2a2a2a; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header { padding:16px 20px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   h1 { margin:0; font-size:16px; font-weight:650; }
   .muted { color:var(--muted); font-size:12px; }
   main { display:grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 58px); }
   @media (max-width:800px){ main { grid-template-columns:1fr; } }
   aside, section { padding:14px 16px; }
-  aside { border-right:1px solid #2a2a2a; background:var(--panel); }
+  aside { border-right:1px solid var(--line); background:var(--panel); }
   button.root, button.item {
     display:block; width:100%; text-align:left; background:transparent; border:0;
     color:var(--text); padding:8px 10px; border-radius:8px; cursor:pointer;
   }
-  button.root:hover, button.item:hover { background:#1c1c1c; }
-  button.root.is-active, button.item.is-active { background:#fff; color:#0a0a0a; }
-  button:focus-visible { outline:2px solid #fff; outline-offset:-2px; }
+  button.root:hover, button.item:hover { background:var(--hover); }
+  button.root.is-active, button.item.is-active { background:var(--accent); color:var(--on-accent); }
+  button:focus-visible { outline:2px solid var(--text); outline-offset:-2px; }
   #crumb { margin-bottom:10px; color:var(--muted); font-size:12px; word-break:break-all; }
   #list { display:flex; flex-direction:column; gap:2px; max-height:70vh; overflow:auto; }
-  #preview { min-height:240px; background:#060606; border-radius:12px; padding:12px; display:flex; align-items:center; justify-content:center; }
+  #preview { min-height:240px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; display:flex; align-items:center; justify-content:center; }
   #preview img, #preview video { max-width:100%; max-height:70vh; border-radius:8px; }
   #preview audio { width:100%; }
   #preview iframe { width:100%; height:70vh; border:0; border-radius:8px; background:#111; }
@@ -223,7 +224,7 @@ function browserHtml(port) {
 </head>
 <body>
 <header>
-  <h1>ClevenRec · Mídia do PC</h1>
+  <h1>Filink · Mídia do PC</h1>
   <span class="muted">http://127.0.0.1:${port}</span>
 </header>
 <main>
