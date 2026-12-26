@@ -3,14 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ClevenRec</title>
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@500;700&display=swap" rel="stylesheet">
+  <title>Filink</title>
   <style>
-    :root {
-      --bg: #0c0e12;
-      --accent: #3ddea8;
-      --text: #e8eaef;
-      --muted: #8b93a7;
+    :root { color-scheme: dark; --bg: #0a0a0a; --track: #2a2a2a; --accent: #ffffff; --text: #f2f2f2; --muted: #a3a3a3; }
+    @media (prefers-color-scheme: light) {
+      :root { color-scheme: light; --bg: #f3f3f3; --track: #d6d6d6; --accent: #141414; --text: #141414; --muted: #565656; }
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -19,7 +16,7 @@
       overflow: hidden;
       background: var(--bg);
       color: var(--text);
-      font-family: 'IBM Plex Sans', system-ui, sans-serif;
+      font-family: system-ui, sans-serif;
       user-select: none;
       -webkit-app-region: drag;
     }
@@ -30,16 +27,14 @@
       align-items: center;
       justify-content: center;
       gap: 18px;
-      background:
-        radial-gradient(ellipse 70% 50% at 50% 35%, rgba(61, 222, 168, 0.14), transparent 60%),
-        var(--bg);
+      background: var(--bg);
     }
     .logo {
       width: 96px;
       height: 96px;
       border-radius: 22px;
       object-fit: cover;
-      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
       animation: rise 0.55s ease both;
     }
     .brand {
@@ -51,7 +46,7 @@
       font-weight: 700;
       letter-spacing: -0.04em;
     }
-    .name span { color: var(--accent); }
+    .name span { font-weight: 300; }
     .tag {
       margin-top: 6px;
       font-size: 12px;
@@ -61,7 +56,7 @@
       width: 120px;
       height: 3px;
       border-radius: 99px;
-      background: rgba(255,255,255,0.08);
+      background: var(--track);
       overflow: hidden;
       margin-top: 8px;
       animation: rise 0.55s ease 0.16s both;
@@ -86,10 +81,10 @@
 </head>
 <body>
   <div class="splash">
-    <img class="logo" src="public/icon.png" alt="ClevenRec">
+    <img class="logo" src="public/icon.png" alt="Filink">
     <div class="brand">
-      <div class="name">Cleven<span>Rec</span></div>
-      <div class="tag">scrcpy + OBS</div>
+      <div class="name">Fi<span>link</span></div>
+      <div class="tag">Do celular para o PC</div>
     </div>
     <div class="bar"><i></i></div>
   </div>

@@ -1,4 +1,10 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net, screen, nativeTheme } = require('electron');
+const { installCrashGuard } = require('./crash-guard');
+
+let mainWindow = null;
+// Antes dos outros módulos: uma falha ao carregá-los também tem de ser tratada.
+installCrashGuard({ app, dialog, shell, getWindow: () => mainWindow });
+
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -7,6 +13,13 @@ const { OBSWebSocket } = require('obs-websocket-js');
 const { autoUpdater } = require('electron-updater');
 const { startRemoteServer } = require('./remote-server');
 const { startMediaServer } = require('./media-server');
+const {
+  normalizeDevicePath,
+  isAllowedDevicePath,
+  parentDevicePath,
+  shellQuote,
+  parseLsLine,
+} = require('./device-paths');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -21,9 +34,10 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-let mainWindow;
 let splashWindow = null;
 let scrcpyProcess = null;
+let allowWindowClose = false;
+let closePromptOpen = false;
 let isRecording = false;
 let isPaused = false;
 let isFinalizing = false;
@@ -49,7 +63,6 @@ let remoteInfo = { urls: [], primaryUrl: null, port: 8787 };
 let mediaServerInfo = { url: null, browseUrl: null, port: 8788 };
 let pathCache = null;
 const whichCache = new Map();
-const RELEASES_URL = 'https://github.com/clevencode/clevenrec/releases';
 
 function isPortableBuild() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) return true;
@@ -325,7 +338,7 @@ function isObsProcessRunning() {
   }
 }
 
-/** Garante WebSocket ligado (uma vez) para o ClevenRec conectar sem intervenção. */
+/** Garante WebSocket ligado (uma vez) para o Filink conectar sem intervenção. */
 function getObsWebsocketConfigPath() {
   const appData = process.env.APPDATA || '';
   if (!appData) return null;
@@ -499,7 +512,7 @@ async function ensureObsReady({ timeoutMs = 45000 } = {}) {
     message:
       'OBS não respondeu a tempo.\n\n' +
       'Se for a 1ª vez: abra o OBS → Tools → WebSocket Server Settings → Enable → OK, ' +
-      'feche o OBS e tente de novo. O ClevenRec passa a abri-lo sozinho.',
+      'feche o OBS e tente de novo. O Filink passa a abri-lo sozinho.',
   };
 }
 
@@ -547,7 +560,7 @@ async function closeObsIfLaunchedByApp() {
   }
 
   await quitObsProcess(pid);
-  console.log('OBS fechado (foi aberto pelo ClevenRec).');
+  console.log('OBS fechado (foi aberto pelo Filink).');
 }
 
 const config = {
@@ -581,13 +594,6 @@ function buildRecordPath(dir, format = config.format) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const ext = format === 'mp4' ? 'mp4' : 'mkv';
   return path.join(dir, `screenvid-${stamp}.${ext}`);
-}
-
-/** Parte N de uma sessão: screenvid-….mkv → screenvid-…-part001.mkv */
-function buildSegmentPath(basePath, partIndex) {
-  const ext = path.extname(basePath);
-  const stem = basePath.slice(0, -ext.length);
-  return `${stem}-part${String(partIndex).padStart(3, '0')}${ext}`;
 }
 
 function getElapsedMs() {
@@ -626,7 +632,7 @@ function createSplash() {
     alwaysOnTop: true,
     center: true,
     show: false,
-    backgroundColor: '#14171d',
+    backgroundColor: windowBackground(),
     icon: APP_ICON,
     webPreferences: {
       nodeIntegration: false,
@@ -640,15 +646,106 @@ function createSplash() {
   });
 }
 
-const WINDOW_NARROW_WIDTH = 480;
-const WINDOW_TRANSFER_WIDTH = 380;
-const WINDOW_SHELL_GAP = 34; // gap 14 + padding lateral
-const WINDOW_EXPANDED_WIDTH = WINDOW_NARROW_WIDTH + WINDOW_TRANSFER_WIDTH + WINDOW_SHELL_GAP;
+const WINDOW_DEFAULT = { width: 1200, height: 820 };
+
+function windowStatePath() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+const THEMES = ['system', 'light', 'dark'];
+
+/** Fundo da janela antes de a página pintar (mesmos valores de --bg). */
+function windowBackground() {
+  return nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#f3f3f3';
+}
+
+/** O tema escolhido vale para tudo: página, barra de título e diálogos do Windows. */
+function loadTheme() {
+  try {
+    const { theme } = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'));
+    if (THEMES.includes(theme)) nativeTheme.themeSource = theme;
+  } catch (_) {
+    /* primeira execução: segue o Windows */
+  }
+  nativeTheme.on('updated', () => mainWindow?.setBackgroundColor(windowBackground()));
+}
+
+/** Último tamanho/posição; ignora posições em monitores que já não existem. */
+function loadWindowState() {
+  try {
+    const state = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'));
+    const { x, y, width, height } = state.bounds;
+    if (![x, y, width, height].every(Number.isFinite)) throw new Error('estado inválido');
+    const visible = screen.getAllDisplays().some(({ workArea: w }) => (
+      x + width > w.x + 80 && x < w.x + w.width - 80 && y >= w.y - 8 && y < w.y + w.height - 80
+    ));
+    return { bounds: visible ? { x, y, width, height } : { width, height }, maximized: !!state.maximized };
+  } catch (_) {
+    return { bounds: WINDOW_DEFAULT, maximized: true };
+  }
+}
+
+function saveWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    fs.writeFileSync(windowStatePath(), JSON.stringify({
+      bounds: mainWindow.getNormalBounds(),
+      maximized: mainWindow.isMaximized(),
+      theme: nativeTheme.themeSource,
+    }));
+  } catch (err) {
+    console.warn('Falha ao guardar estado da janela:', err.message);
+  }
+}
+
+/** Fechar a janela nunca descarta uma gravação: salva primeiro e só depois sai. */
+async function closeAfterPendingWork() {
+  if (closePromptOpen) return;
+  closePromptOpen = true;
+  try {
+    if (activeTransferProc) {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Filink',
+        message: 'Há uma transferência em andamento',
+        detail: 'Se sair agora, o arquivo atual fica incompleto.',
+        buttons: ['Continuar transferindo', 'Interromper e sair'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (response === 0) return;
+      cancelActiveTransfer();
+    }
+    if (isRecording && !isFinalizing && sessionMode === 'record') {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: 'Filink',
+        message: 'Há uma gravação em andamento',
+        detail: 'O Filink pode encerrar, salvar o arquivo e fechar em seguida.',
+        buttons: ['Salvar e sair', 'Continuar gravando'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (response === 1) return;
+    }
+    if (isRecording || isFinalizing) {
+      const result = await stopEverything();
+      // Se algo falhou, a janela fica aberta para a pessoa ver o que aconteceu.
+      if (!result.success || result.mergeOk === false) return;
+    }
+    allowWindowClose = true;
+    mainWindow?.close();
+  } finally {
+    closePromptOpen = false;
+  }
+}
 
 function createWindow() {
+  const windowState = loadWindowState();
   mainWindow = new BrowserWindow({
-    width: WINDOW_EXPANDED_WIDTH,
-    height: 820,
+    ...windowState.bounds,
     minWidth: 420,
     minHeight: 640,
     resizable: true,
@@ -659,25 +756,24 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js')
     },
     autoHideMenuBar: true,
-    title: 'ClevenRec',
-    backgroundColor: '#0c0e12',
+    title: 'Filink',
+    backgroundColor: windowBackground(),
     icon: APP_ICON
   });
 
+  // A janela tem acesso ao celular e aos arquivos: nunca sai da interface nem abre outra.
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   mainWindow.loadFile('index.html');
 
-  // Ao sair de maximize/fullscreen, volta à largura dos dois painéis.
-  const restorePanelWidth = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
-    const [w, h] = mainWindow.getSize();
-    if (w > WINDOW_EXPANDED_WIDTH + 40) {
-      mainWindow.setSize(WINDOW_EXPANDED_WIDTH, h);
-    }
-  };
-
-  mainWindow.on('unmaximize', restorePanelWidth);
-  mainWindow.on('leave-full-screen', restorePanelWidth);
+  mainWindow.on('close', (event) => {
+    saveWindowState();
+    if (allowWindowClose || !(isRecording || isFinalizing || activeTransferProc)) return;
+    event.preventDefault();
+    closeAfterPendingWork();
+  });
+  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('focus', () => mainWindow?.flashFrame(false));
 
   mainWindow.once('ready-to-show', () => {
     // splash mínimo ~1.2s para leitura da marca
@@ -687,7 +783,7 @@ function createWindow() {
         splashWindow = null;
       }
       mainWindow.show();
-      mainWindow.maximize();
+      if (windowState.maximized) mainWindow.maximize();
       mainWindow.focus();
     };
     setTimeout(reveal, 1200);
@@ -959,14 +1055,14 @@ async function startObsAudioCapture() {
 }
 
 /**
- * Para a gravação OBS e devolve um ficheiro com faixa de áudio válida.
+ * Para a gravação OBS e devolve um arquivo com faixa de áudio válida.
  */
 async function stopObsAudioCapture() {
   let outputPath = null;
   const startedBefore = obsStartTime || (Date.now() - 120000);
 
   try {
-    // Se estava em pausa, retoma antes de parar (senão o ficheiro pode ficar inválido).
+    // Se estava em pausa, retoma antes de parar (senão o arquivo pode ficar inválido).
     try {
       const st = await obs.call('GetRecordStatus');
       if (st?.outputPaused) {
@@ -1017,13 +1113,13 @@ async function stopObsAudioCapture() {
     }
   }
 
-  // Último recurso: ficheiro mais recente na pasta do OBS, mesmo sem probe ok
+  // Último recurso: arquivo mais recente na pasta do OBS, mesmo sem probe ok
   const newest = listMediaFiles(dir)[0];
   if (newest && newest.mtimeMs >= startedBefore - 5000) {
     return {
       success: true,
       path: newest.path,
-      warning: 'Ficheiro OBS sem faixa de áudio detectável — confira Desktop/Mic no OBS.',
+      warning: 'Arquivo OBS sem faixa de áudio detectável — confira Desktop/Mic no OBS.',
     };
   }
 
@@ -1031,7 +1127,7 @@ async function stopObsAudioCapture() {
     success: false,
     path: null,
     message:
-      'Não foi possível obter o ficheiro de áudio do OBS.\n\n' +
+      'Não foi possível obter o arquivo de áudio do OBS.\n\n' +
       'Verifique Settings → Output → Recording path e se Desktop Audio / Mic estão ativos.',
   };
 }
@@ -1189,13 +1285,13 @@ function cancelActiveTransfer() {
     indeterminate: true,
     percent: 0,
     canCancel: false,
-    label: 'A cancelar…',
-    etaLabel: 'A interromper a transferência',
+    label: 'Cancelando…',
+    etaLabel: 'Interrompendo a transferência',
   });
   if (activeTransferProc) {
     killTransferProcess(activeTransferProc);
   }
-  return { success: true, message: 'A cancelar transferência…' };
+  return { success: true, message: 'Cancelando transferência…' };
 }
 
 /**
@@ -1678,8 +1774,8 @@ function getStatusPayload() {
 
 const FINALIZE_PHASE_LABEL = {
   stopping: 'ENCERRANDO',
-  joining: 'JUNTANDO SEGMENTOS',
-  syncing: 'SINCRONIZANDO (COMPLETO)',
+  joining: 'JUNTANDO PARTES',
+  syncing: 'SINCRONIZANDO',
 };
 
 function formatSyncClock(sec) {
@@ -1711,7 +1807,18 @@ function clearFinalizeState() {
   finalizePhase = null;
 }
 
+// Uma só cópia: a segunda disputaria as portas 8787/8788 e o scrcpy.
+const isPrimaryInstance = app.requestSingleInstanceLock();
+if (!isPrimaryInstance) app.quit();
+
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.focus();
+});
+
 app.whenReady().then(async () => {
+  if (!isPrimaryInstance) return;
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.cleven.clevenrec');
   }
@@ -1740,6 +1847,7 @@ app.whenReady().then(async () => {
 
   initRuntimePaths();
   loadPersistedSettings();
+  loadTheme();
   createSplash();
   createWindow();
   initAutoUpdater();
@@ -1799,8 +1907,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
-    stopEverything();
-    app.quit();
+    stopEverything().finally(() => app.quit());
   }
 });
 
@@ -1837,7 +1944,7 @@ function getPcMediaRoots() {
   try { pushRoot('downloads', 'Downloads', app.getPath('downloads')); } catch (_) { /* ignore */ }
   try { pushRoot('videos', 'Vídeos', app.getPath('videos')); } catch (_) { /* ignore */ }
   try { pushRoot('pictures', 'Imagens', app.getPath('pictures')); } catch (_) { /* ignore */ }
-  try { pushRoot('desktop', 'Ambiente de trabalho', app.getPath('desktop')); } catch (_) { /* ignore */ }
+  try { pushRoot('desktop', 'Área de trabalho', app.getPath('desktop')); } catch (_) { /* ignore */ }
   return roots;
 }
 
@@ -1866,6 +1973,7 @@ ipcMain.handle('pc-list', async (_event, payload = {}) => safeIpc(async () => {
     path: e.path,
     isDir: e.isDir,
     size: e.size,
+    modified: e.mtimeMs,
     permissions: e.isDir ? 'drwx' : '-rw-',
     kind: e.kind,
   }));
@@ -1887,7 +1995,7 @@ ipcMain.handle('pc-preview', async (_event, payload = {}) => safeIpc(async () =>
     return { success: false, message: 'Caminho do PC não permitido.' };
   }
   if (!fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) {
-    return { success: false, message: 'Ficheiro inválido.' };
+    return { success: false, message: 'Arquivo inválido.' };
   }
   const baseName = path.basename(localPath);
   const ext = (baseName.includes('.') ? baseName.split('.').pop() : '').toLowerCase();
@@ -1996,7 +2104,7 @@ function buildScrcpyArgs(serial, recordPath) {
     scrcpyArgs.push('--max-size', config.maxSize);
   }
   scrcpyArgs.push('--video-bit-rate', config.bitrate);
-  scrcpyArgs.push('--window-title', 'ClevenRec');
+  scrcpyArgs.push('--window-title', 'Filink');
 
   if (recordPath) {
     scrcpyArgs.push('--record', recordPath);
@@ -2048,7 +2156,8 @@ function attachScrcpyHandlers(proc) {
         `Scrcpy falhou (código ${code}):\n${errorLines || scrcpyErrorOutput.trim().slice(-300) || 'erro desconhecido'}`
       );
       stopEverything();
-    } else if (isRecording && !stoppingIntentionally && !isPaused && code === 0 && sessionMode === 'capture') {
+    } else if (isRecording && !stoppingIntentionally && code === 0) {
+      // Espelho fechado no X: sem scrcpy não há mais vídeo, então encerra e salva o que existe.
       stopEverything();
     }
   });
@@ -2065,7 +2174,7 @@ function waitForScrcpyRecordingReady({ timeoutMs = 20000 } = {}) {
       if (scrcpyProcess._clevenRecordingReady) {
         return resolve({ success: true });
       }
-      // Ficheiro de gravação a crescer = muxer ativo
+      // Arquivo de gravação a crescer = muxer ativo
       if (config.recordVideoPath && fs.existsSync(config.recordVideoPath)) {
         try {
           const sz = fs.statSync(config.recordVideoPath).size;
@@ -2093,10 +2202,12 @@ async function killScrcpyProcess() {
   if (!scrcpyProcess) return;
   const proc = scrcpyProcess;
   scrcpyProcess = null;
+  // Já saiu: o PID pode ter sido reutilizado por outro programa.
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
   const pid = proc.pid;
 
   // Encerramento gracioso: no Windows, taskkill /F corta o MKV a meio
-  // (duração “fantasma” / ficheiro mais curto que a gravação real).
+  // (duração “fantasma” / arquivo mais curto que a gravação real).
   try {
     if (process.platform === 'win32') {
       await new Promise((resolve) => {
@@ -2131,7 +2242,7 @@ async function killScrcpyProcess() {
   }
 }
 
-/** Espera o ficheiro scrcpy deixar de crescer (flush do muxer). */
+/** Espera o arquivo scrcpy deixar de crescer (flush do muxer). */
 async function waitForFileStable(filePath, { timeoutMs = 12000, idleMs = 600 } = {}) {
   if (!filePath || !fs.existsSync(filePath)) return;
   const start = Date.now();
@@ -2206,7 +2317,7 @@ function spawnScrcpyForSession(recordPath) {
 
 async function startSession(options = {}) {
   if (isRecording) return { success: false, message: 'Já está em execução!' };
-  if (isFinalizing) return { success: false, message: 'Aguarde: ainda a finalizar a gravação anterior…' };
+  if (isFinalizing) return { success: false, message: 'Aguarde: ainda finalizando a gravação anterior…' };
 
   applySettings(options);
 
@@ -2316,7 +2427,7 @@ async function startSession(options = {}) {
 
     // Espera o vídeo scrcpy arrancar antes do OBS — senão o áudio fica ~8s mais longo.
     if (sessionMode === 'record') {
-      mainWindow?.webContents.send('status-text', 'A aguardar vídeo scrcpy…');
+      mainWindow?.webContents.send('status-text', 'Aguardando vídeo scrcpy…');
       const ready = await waitForScrcpyRecordingReady({ timeoutMs: 20000 });
       if (!ready.success) {
         await killScrcpyProcess();
@@ -2327,7 +2438,7 @@ async function startSession(options = {}) {
 
     if (obsPrepared) {
       try {
-        mainWindow?.webContents.send('status-text', 'A iniciar áudio OBS…');
+        mainWindow?.webContents.send('status-text', 'Iniciando áudio OBS…');
         const started = await startObsAudioCapture();
         if (!started.success) {
           await killScrcpyProcess();
@@ -2441,7 +2552,7 @@ async function resumeSession() {
     }
   }
 
-  // Garante que o scrcpy ainda está vivo; se caiu, reabre no mesmo ficheiro-base.
+  // Garante que o scrcpy ainda está vivo; se caiu, reabre no mesmo arquivo-base.
   if (!scrcpyProcess && sessionBasePath) {
     config.recordVideoPath = sessionBasePath;
     const spawned = spawnScrcpyForSession(config.recordVideoPath);
@@ -2511,7 +2622,30 @@ async function finalizeVideoSegments() {
   return { success: false, path: parts[0], message: concat.message };
 }
 
-async function stopEverything() {
+let stopPromise = null;
+
+/** Encerrar pode vir do painel, do celular ou do próprio scrcpy: todos partilham a mesma finalização. */
+function stopEverything() {
+  if (!stopPromise) {
+    stopPromise = finishSession()
+      .catch((err) => {
+        console.error('Falha ao encerrar a sessão:', err);
+        isRecording = false;
+        isPaused = false;
+        clearFinalizeState();
+        const message = `Falha ao salvar a gravação: ${err?.message || err}`;
+        mainWindow?.webContents.send('recording-error', message);
+        return { success: false, message };
+      })
+      .finally(() => {
+        stopPromise = null;
+        if (mainWindow && !mainWindow.isFocused()) mainWindow.flashFrame(true);
+      });
+  }
+  return stopPromise;
+}
+
+async function finishSession() {
   if (!isRecording && !scrcpyProcess && !isFinalizing) {
     return { success: true, message: 'Nada estava em execução.' };
   }
@@ -2541,9 +2675,9 @@ async function stopEverything() {
   emitFinalizePhase('stopping', {
     message: wasRecord
       ? (needsAudioSync
-        ? 'A parar captura — em seguida sincroniza o áudio.'
-        : 'A encerrar e a guardar o vídeo…')
-      : 'A encerrar o espelhamento…',
+        ? 'Parando a captura — em seguida sincroniza o áudio.'
+        : 'Encerrando e salvando o vídeo…')
+      : 'Encerrando o espelhamento…',
     needsAudioSync,
   });
 
@@ -2595,7 +2729,7 @@ async function stopEverything() {
 
   if (willJoin) {
     emitFinalizePhase('joining', {
-      message: 'A juntar os segmentos da pausa num só ficheiro…',
+      message: 'Juntando os segmentos da pausa em um só arquivo…',
       segmentCount: partsForCount.length,
       needsAudioSync,
     });
@@ -2615,8 +2749,8 @@ async function stopEverything() {
   if (obsAudioPath && videoPath) {
     emitFinalizePhase('syncing', {
       message: audioSrc === 'phone-mic'
-        ? 'A misturar áudio do celular com o microfone…'
-        : 'A alinhar o áudio do PC com o vídeo…',
+        ? 'Misturando áudio do celular com o microfone…'
+        : 'Alinhando o áudio do PC com o vídeo…',
       needsAudioSync: true,
     });
 
@@ -2636,10 +2770,10 @@ async function stopEverything() {
         audioDur: merge.audioDur,
         finalDur: merge.finalDur,
         message: audioSrc === 'phone-mic'
-          ? `Pronto: sync completo celular+mic.${durNote}`
+          ? `Pronto: som do celular e microfone sincronizados com o vídeo.${durNote}`
           : (obsAudioWarning
-            ? `Pronto: sync completo.${durNote} Aviso: ${obsAudioWarning}`
-            : `Pronto: sync completo — nenhum lado cortado.${durNote}`),
+            ? `Pronto: som e vídeo sincronizados.${durNote} Aviso: ${obsAudioWarning}`
+            : `Pronto: som e vídeo sincronizados.${durNote}`),
         videoPath: syncedPath,
       };
     } else {
@@ -2651,7 +2785,7 @@ async function stopEverything() {
         videoDur: merge.videoDur,
         audioDur: merge.audioDur,
         finalDur: merge.finalDur,
-        message: `Vídeo guardado, mas a sincronização falhou: ${merge.message}${obsAudioWarning ? ` | ${obsAudioWarning}` : ''}`,
+        message: `Vídeo salvo, mas a sincronização falhou: ${merge.message}${obsAudioWarning ? ` | ${obsAudioWarning}` : ''}`,
         videoPath,
       };
     }
@@ -2661,11 +2795,11 @@ async function stopEverything() {
       synced: false,
       mergeOk: null,
       message: usedObs && !obsAudioPath
-        ? `Vídeo guardado, mas sem áudio OBS. ${obsAudioWarning || ''}`.trim()
+        ? `Vídeo salvo, mas sem áudio OBS. ${obsAudioWarning || ''}`.trim()
         : audioSrc === 'phone' || audioSrc === 'phone-mic'
-          ? 'Pronto: vídeo com áudio do celular guardado.'
+          ? 'Pronto: vídeo com áudio do celular salvo.'
           : finalized.success
-            ? 'Pronto: gravação guardada.'
+            ? 'Pronto: gravação salva.'
             : `Gravação encerrada. ${finalized.message || ''}`.trim(),
       videoPath,
     };
@@ -3045,26 +3179,6 @@ ipcMain.handle('choose-folder', async () => {
   return null;
 });
 
-function normalizeDevicePath(input) {
-  const raw = String(input || '').trim().replace(/\\/g, '/');
-  if (!raw) return '/sdcard/Download';
-  let cleaned = raw.replace(/\/+/g, '/');
-  if (!cleaned.startsWith('/')) cleaned = `/${cleaned}`;
-  if (cleaned.length > 1 && cleaned.endsWith('/')) cleaned = cleaned.slice(0, -1);
-  return cleaned;
-}
-
-function isAllowedDevicePath(devicePath) {
-  const p = normalizeDevicePath(devicePath).toLowerCase();
-  return (
-    p === '/sdcard'
-    || p.startsWith('/sdcard/')
-    || p === '/storage/emulated/0'
-    || p.startsWith('/storage/emulated/0/')
-    || p.startsWith('/storage/')
-  );
-}
-
 /** Volumes removíveis sob /storage (exclui emulated/self). */
 async function listRemovableStorageRoots(adbPath, serial) {
   const result = await runAdb(
@@ -3087,7 +3201,7 @@ async function listRemovableStorageRoots(adbPath, serial) {
     // Confirma que a pasta lista (volume montado)
     const probe = await runAdb(
       adbPath,
-      ['-s', serial, 'shell', 'ls', '-la', '--', pathValue],
+      ['-s', serial, 'shell', 'ls', '-la', '--', shellQuote(`${pathValue}/`)],
       { timeout: 8000 },
     );
     if (!probe.ok && !(probe.stdout || '').trim()) continue;
@@ -3099,38 +3213,6 @@ async function listRemovableStorageRoots(adbPath, serial) {
     });
   }
   return roots;
-}
-
-function parentDevicePath(devicePath) {
-  const p = normalizeDevicePath(devicePath);
-  if (p === '/' || p === '/sdcard' || p === '/storage/emulated/0') return p;
-  const idx = p.lastIndexOf('/');
-  if (idx <= 0) return '/';
-  return p.slice(0, idx) || '/';
-}
-
-function parseLsLine(line) {
-  const trimmed = String(line || '').trim();
-  if (!trimmed || trimmed.startsWith('total ')) return null;
-  // long listing: drwxrwx--- 2 ... name
-  const parts = trimmed.split(/\s+/);
-  if (parts.length < 8) {
-    // plain name fallback
-    const name = trimmed.replace(/\/$/, '');
-    if (!name || name === '.' || name === '..') return null;
-    return { name, isDir: trimmed.endsWith('/'), size: null, raw: trimmed };
-  }
-  const mode = parts[0];
-  // Symlink (l): só trata como pasta se o listing marcar com /
-  const isDir = mode.startsWith('d') || (mode.startsWith('l') && trimmed.endsWith('/'));
-  const size = /^\d+$/.test(parts[4]) ? Number(parts[4]) : null;
-  // date/time then name — name may contain spaces (index 7+)
-  let name = parts.slice(7).join(' ');
-  // some ls put year/time differently; if name empty, take last token
-  if (!name) name = parts[parts.length - 1];
-  name = name.replace(/\/$/, '');
-  if (!name || name === '.' || name === '..') return null;
-  return { name, isDir, size, raw: trimmed };
 }
 
 async function getPrimaryDeviceSerial() {
@@ -3179,10 +3261,10 @@ ipcMain.handle('transfer-roots', async () => safeIpc(async () => {
     serial: info.serial,
     roots: [
       {
-        id: 'download',
-        label: 'Download',
-        path: '/sdcard/Download',
-        aliases: ['/storage/emulated/0/Download'],
+        id: 'internal',
+        label: 'Armazenamento interno',
+        path: '/sdcard',
+        aliases: ['/storage/emulated/0'],
       },
       ...removable,
     ],
@@ -3199,7 +3281,8 @@ ipcMain.handle('transfer-list', async (_event, payload = {}) => safeIpc(async ()
 
   ensureRuntimePaths();
   const adbPath = getAdbPath();
-  const base = ['-s', info.serial, 'shell', 'ls', '-la', '--', dir];
+  // /sdcard é um atalho: sem a barra final, o ls mostraria o atalho em vez do conteúdo.
+  const base = ['-s', info.serial, 'shell', 'ls', '-la', '--', shellQuote(`${dir}/`)];
   const result = await runAdb(adbPath, base, { timeout: 20000 });
   if (!result.ok && !(result.stdout || '').trim()) {
     return {
@@ -3325,8 +3408,8 @@ ipcMain.handle('transfer-push', async (_event, payload = {}) => safeIpc(async ()
       etaLabel: '',
       canCancel: true,
       label: total > 1
-        ? `A enviar ${i + 1}/${total}: ${item.name}`
-        : `A enviar: ${item.name}`,
+        ? `Enviando ${i + 1}/${total}: ${item.name}`
+        : `Enviando: ${item.name}`,
     });
 
     // adb push copia pastas recursivamente para remoteDir/nome
@@ -3352,8 +3435,8 @@ ipcMain.handle('transfer-push', async (_event, payload = {}) => safeIpc(async ()
             etaLabel: formatTransferEta(etaSec),
             canCancel: true,
             label: total > 1
-              ? `A enviar ${i + 1}/${total}: ${item.name}`
-              : `A enviar: ${item.name}`,
+              ? `Enviando ${i + 1}/${total}: ${item.name}`
+              : `Enviando: ${item.name}`,
           });
         },
       }
@@ -3420,10 +3503,63 @@ ipcMain.handle('transfer-push', async (_event, payload = {}) => safeIpc(async ()
   };
 }, 'Falha ao enviar arquivo/pasta'));
 
+/** Nomes já existentes no destino. O armazenamento do Android e o do Windows ignoram maiúsculas. */
+async function listDestinationNames(direction, dir) {
+  if (direction === 'pull') {
+    return { success: true, names: await fs.promises.readdir(dir) };
+  }
+  const remoteDir = normalizeDevicePath(dir);
+  if (!isAllowedDevicePath(remoteDir)) {
+    return { success: false, message: 'Destino não permitido. Use /sdcard ou /storage.' };
+  }
+  const info = await getPrimaryDeviceSerial();
+  if (!info.success) return info;
+  ensureRuntimePaths();
+  const result = await runAdb(getAdbPath(), ['-s', info.serial, 'shell', 'ls', '-1', '-a', '--', shellQuote(`${remoteDir}/`)], { timeout: 20000 });
+  if (!result.ok) {
+    return { success: false, message: (result.stderr || 'Não foi possível verificar a pasta de destino.').trim().slice(0, 240) };
+  }
+  return { success: true, names: result.stdout.split(/\r?\n/) };
+}
+
+ipcMain.handle('transfer-resolve-conflicts', async (_event, payload = {}) => safeIpc(async () => {
+  const names = Array.isArray(payload.names) ? payload.names.map(String) : [];
+  const listing = await listDestinationNames(payload.direction, String(payload.dir || ''));
+  if (!listing.success) return listing;
+  const existing = new Set(listing.names.map((n) => n.toLowerCase()));
+  const conflicts = names.filter((n) => existing.has(n.toLowerCase()));
+  if (!conflicts.length) return { success: true, keep: names };
+
+  const others = names.length - conflicts.length;
+  const canSkip = names.length > 1;
+  const shown = conflicts.slice(0, 5).join('\n');
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    title: 'Filink',
+    message: conflicts.length === 1
+      ? `“${conflicts[0]}” já existe no destino`
+      : `${conflicts.length} itens já existem no destino`,
+    detail: [
+      conflicts.length > 1 ? `${shown}${conflicts.length > 5 ? `\n… e mais ${conflicts.length - 5}` : ''}\n` : '',
+      'Substituir apaga a versão que está lá. Pastas são mescladas, e os arquivos de mesmo nome são substituídos.',
+    ].filter(Boolean).join('\n'),
+    buttons: canSkip
+      ? ['Substituir', others ? `Pular e transferir ${others === 1 ? 'o outro' : `os outros ${others}`}` : 'Pular todos', 'Cancelar']
+      : ['Substituir', 'Cancelar'],
+    defaultId: canSkip ? 2 : 1,
+    cancelId: canSkip ? 2 : 1,
+    noLink: true,
+  });
+  if (response === 0) return { success: true, keep: names };
+  if (canSkip && response === 1) return { success: true, keep: names.filter((n) => !conflicts.includes(n)) };
+  return { success: false, canceled: true, message: 'Transferência cancelada. Nada foi alterado.' };
+}, 'Falha ao verificar o destino'));
+
 ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async () => {
-  const remotePath = normalizeDevicePath(payload.remotePath || '');
+  const requested = Array.isArray(payload.remotePaths) ? payload.remotePaths : [payload.remotePath];
+  const remotePaths = requested.filter(Boolean).map(normalizeDevicePath);
   const localDir = payload.localDir;
-  if (!remotePath || !isAllowedDevicePath(remotePath)) {
+  if (!remotePaths.length || !remotePaths.every(isAllowedDevicePath)) {
     return { success: false, message: 'Selecione um arquivo/pasta em /sdcard ou /storage.' };
   }
   if (!localDir || !fs.existsSync(localDir)) {
@@ -3434,66 +3570,64 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
   if (!info.success) return info;
   ensureRuntimePaths();
   const adbPath = getAdbPath();
-  const name = path.posix.basename(remotePath);
+  const total = remotePaths.length;
+  const localPaths = [];
+  const doneSuffix = () => (localPaths.length ? ` Já baixados: ${localPaths.length} de ${total}.` : '');
 
   transferCancelRequested = false;
   resetTransferEta(0);
 
-  emitTransferProgress({
-    active: true,
-    phase: 'pull',
-    indeterminate: true,
-    percent: 0,
-    current: 1,
-    total: 1,
-    name,
-    etaSec: null,
-    etaLabel: '',
-    canCancel: true,
-    label: `A baixar: ${name}`,
-  });
+  for (let i = 0; i < total; i += 1) {
+    const remotePath = remotePaths[i];
+    const name = path.posix.basename(remotePath);
+    const report = (extra) => emitTransferProgress({
+      active: true,
+      phase: 'pull',
+      indeterminate: false,
+      current: i + 1,
+      total,
+      name,
+      etaSec: null,
+      etaLabel: '',
+      canCancel: true,
+      label: total > 1 ? `Baixando ${i + 1}/${total}: ${name}` : `Baixando: ${name}`,
+      ...extra,
+    });
+    report({ indeterminate: true, percent: Math.round((i / total) * 100) });
 
-  const result = await runAdbTransfer(
-    adbPath,
-    ['-s', info.serial, 'pull', remotePath, localDir],
-    {
-      timeout: 10 * 60 * 1000,
-      onProgress: (filePercent) => {
-        const percent = Math.min(99, filePercent);
-        const etaSec = estimateTransferEtaSec(percent);
-        emitTransferProgress({
-          active: true,
-          phase: 'pull',
-          indeterminate: false,
-          percent,
-          filePercent,
-          current: 1,
-          total: 1,
-          name,
-          etaSec,
-          etaLabel: formatTransferEta(etaSec),
-          canCancel: true,
-          label: `A baixar: ${name}`,
-        });
-      },
+    const result = transferCancelRequested ? { canceled: true } : await runAdbTransfer(
+      adbPath,
+      ['-s', info.serial, 'pull', remotePath, localDir],
+      {
+        timeout: 30 * 60 * 1000,
+        onProgress: (filePercent) => {
+          const percent = Math.round(Math.min(99, ((i + (filePercent / 100)) / total) * 100));
+          const etaSec = estimateTransferEtaSec(percent);
+          report({ percent, filePercent, etaSec, etaLabel: formatTransferEta(etaSec) });
+        },
+      }
+    );
+    if (result.canceled || transferCancelRequested) {
+      emitTransferProgress({ active: false, canceled: true });
+      return {
+        success: false,
+        canceled: true,
+        message: `Transferência cancelada.${doneSuffix()}`,
+        localPaths,
+        serial: info.serial,
+      };
     }
-  );
-  if (result.canceled || transferCancelRequested) {
-    emitTransferProgress({ active: false, canceled: true });
-    return {
-      success: false,
-      canceled: true,
-      message: 'Transferência cancelada.',
-      serial: info.serial,
-    };
-  }
-  if (!result.ok) {
-    emitTransferProgress({ active: false });
-    return {
-      success: false,
-      message: (result.stderr || result.stdout || 'Falha ao baixar.').trim().slice(0, 300),
-      serial: info.serial,
-    };
+    if (!result.ok) {
+      emitTransferProgress({ active: false });
+      const reason = (result.stderr || result.stdout || 'Falha ao baixar.').trim().slice(0, 300);
+      return {
+        success: false,
+        message: `${name}: ${reason}${doneSuffix()}`,
+        localPaths,
+        serial: info.serial,
+      };
+    }
+    localPaths.push(path.join(localDir, name));
   }
 
   emitTransferProgress({
@@ -3501,9 +3635,9 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
     phase: 'pull',
     indeterminate: false,
     percent: 100,
-    current: 1,
-    total: 1,
-    name,
+    current: total,
+    total,
+    name: path.posix.basename(remotePaths[total - 1]),
     etaSec: 0,
     etaLabel: '',
     canCancel: false,
@@ -3512,12 +3646,83 @@ ipcMain.handle('transfer-pull', async (_event, payload = {}) => safeIpc(async ()
 
   return {
     success: true,
-    message: `Baixado: ${name} → ${localDir}`,
+    message: total === 1
+      ? `Baixado: ${path.basename(localPaths[0])} → ${localDir}`
+      : `${total} itens baixados → ${localDir}`,
     localDir,
-    remotePath,
+    localPaths,
     serial: info.serial,
   };
 }, 'Falha ao baixar arquivo'));
+
+/** Só tipos de visualização: abrir um instalador ou script vindo do celular iria executá-lo. */
+const OPENABLE_EXT = new Set([
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif', 'svg', 'tif', 'tiff', 'raw', 'dng',
+  'mp4', 'mkv', 'avi', 'mov', 'wmv', 'webm', '3gp', 'm4v', 'flv', 'ts', 'mpeg', 'mpg',
+  'mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma', 'opus', 'amr',
+  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'rtf', 'odt', 'ods', 'odp',
+  'csv', 'json', 'xml', 'md', 'epub', 'pages', 'numbers', 'key', 'log',
+]);
+const OPEN_COPY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Pasta nova por arquivo aberto; cópias com mais de um dia são apagadas. */
+function createOpenCopyDir() {
+  const base = path.join(app.getPath('temp'), 'clevenrec-open');
+  fs.mkdirSync(base, { recursive: true });
+  for (const name of fs.readdirSync(base)) {
+    const dir = path.join(base, name);
+    try {
+      if (Date.now() - fs.statSync(dir).mtimeMs > OPEN_COPY_MAX_AGE_MS) fs.rmSync(dir, { recursive: true, force: true });
+    } catch (_) { /* ainda em uso por outro programa */ }
+  }
+  return fs.mkdtempSync(path.join(base, 'a-'));
+}
+
+ipcMain.handle('transfer-open', async (_event, payload = {}) => safeIpc(async () => {
+  const remotePath = normalizeDevicePath(payload.remotePath || '');
+  if (!isAllowedDevicePath(remotePath)) return { success: false, message: 'Caminho não permitido.' };
+  const name = path.posix.basename(remotePath).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+  if (!OPENABLE_EXT.has(path.extname(name).slice(1).toLowerCase())) {
+    return { success: false, message: 'Este tipo de arquivo não abre direto. Use Baixar.' };
+  }
+  const info = await getPrimaryDeviceSerial();
+  if (!info.success) return info;
+  ensureRuntimePaths();
+  const localPath = path.join(createOpenCopyDir(), name);
+
+  transferCancelRequested = false;
+  resetTransferEta(0);
+  const report = (extra) => emitTransferProgress({
+    active: true,
+    phase: 'pull',
+    current: 1,
+    total: 1,
+    name,
+    etaSec: null,
+    etaLabel: '',
+    canCancel: true,
+    label: `Abrindo: ${name}`,
+    ...extra,
+  });
+  report({ indeterminate: true, percent: 0 });
+  const result = await runAdbTransfer(getAdbPath(), ['-s', info.serial, 'pull', remotePath, localPath], {
+    timeout: 30 * 60 * 1000,
+    onProgress: (filePercent) => {
+      const percent = Math.min(99, filePercent);
+      const etaSec = estimateTransferEtaSec(percent);
+      report({ indeterminate: false, percent, etaSec, etaLabel: formatTransferEta(etaSec) });
+    },
+  });
+  const canceled = !!(result.canceled || transferCancelRequested);
+  emitTransferProgress({ active: false, canceled });
+  if (canceled) return { success: false, canceled: true, message: 'Abertura cancelada.' };
+  if (!result.ok) {
+    return { success: false, message: (result.stderr || result.stdout || 'Falha ao ler o arquivo.').trim().slice(0, 300) };
+  }
+  const openError = await shell.openPath(localPath);
+  if (openError) return { success: false, message: 'O Windows não tem um programa para abrir este arquivo. Use Baixar.' };
+  return { success: true, localPath };
+}, 'Falha ao abrir arquivo'));
 
 ipcMain.handle('transfer-cancel', async () => {
   return cancelActiveTransfer();
@@ -3717,6 +3922,40 @@ ipcMain.handle('transfer-preview', async (_event, payload = {}) => safeIpc(async
   return payloadOut;
 }, 'Falha no preview'));
 
+const THUMB_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Bytes de uma imagem para a miniatura da grade. Lidos direto, sem arquivo temporário. */
+ipcMain.handle('file-thumb', async (_event, payload = {}) => safeIpc(async () => {
+  const ext = path.extname(String(payload.path || '')).slice(1).toLowerCase();
+  if (resolvePreviewKind(ext) !== 'image' || Number(payload.size) > THUMB_MAX_BYTES) return { success: false };
+  const mime = PREVIEW_KINDS.image.mime(ext);
+  if (payload.source === 'pc') {
+    if (!isPcPathAllowed(payload.path)) return { success: false };
+    return { success: true, mime, bytes: await fs.promises.readFile(payload.path) };
+  }
+  const remotePath = normalizeDevicePath(payload.path);
+  if (!isAllowedDevicePath(remotePath)) return { success: false };
+  const info = await getPrimaryDeviceSerial();
+  if (!info.success) return { success: false };
+  ensureRuntimePaths();
+  const bytes = await new Promise((resolve) => {
+    // Um só argumento: separado, o exec-out trataria as aspas como parte do nome.
+    execFile(getAdbPath(), ['-s', info.serial, 'exec-out', `cat ${shellQuote(remotePath)}`], {
+      timeout: 20000, windowsHide: true, encoding: 'buffer', maxBuffer: THUMB_MAX_BYTES,
+    }, (err, stdout) => resolve(err ? null : stdout));
+  });
+  return bytes?.length ? { success: true, mime, bytes } : { success: false };
+}, 'Falha na miniatura'));
+
+ipcMain.handle('get-theme', () => nativeTheme.themeSource);
+
+ipcMain.handle('set-theme', (_event, theme) => {
+  if (!THEMES.includes(theme)) return nativeTheme.themeSource;
+  nativeTheme.themeSource = theme;
+  saveWindowState();
+  return theme;
+});
+
 ipcMain.handle('get-app-version', () => app.getVersion());
 
 ipcMain.handle('get-update-status', () => ({
@@ -3730,6 +3969,9 @@ ipcMain.handle('install-update', () => {
   if (updateState.status !== 'downloaded') {
     return { success: false, message: 'Nenhuma atualização pronta para instalar.' };
   }
+  if (isRecording || isFinalizing) {
+    return { success: false, message: 'Encerre a gravação antes de instalar a atualização.' };
+  }
   autoUpdater.quitAndInstall(false, true);
   return { success: true };
 });
@@ -3739,6 +3981,14 @@ ipcMain.handle('open-external', async (_event, url) => {
     return { success: false, message: 'URL inválida.' };
   }
   await shell.openExternal(url);
+  return { success: true };
+});
+
+ipcMain.handle('show-in-folder', async (_event, target) => {
+  if (!target || typeof target !== 'string' || !fs.existsSync(target)) {
+    return { success: false, message: 'Arquivo não encontrado. Ele pode ter sido movido.' };
+  }
+  shell.showItemInFolder(path.resolve(target));
   return { success: true };
 });
 

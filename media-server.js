@@ -4,7 +4,9 @@
  */
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { pipeline } = require('stream');
 const { URL } = require('url');
 
 const MEDIA_PORT = 8788;
@@ -47,12 +49,25 @@ function mimeOf(name) {
   return map[ext] || 'application/octet-stream';
 }
 
+/**
+ * Só a própria página fala com os servidores. Sem isto, um site aberto no navegador
+ * leria as pastas do PC: direto (Origin) ou com um domínio apontado para este IP (Host).
+ */
+function isTrustedRequest(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const name = host.replace(/:\d+$/, '');
+  const machine = os.hostname().toLowerCase();
+  const known = /^\d{1,3}(\.\d{1,3}){3}$/.test(name) || ['localhost', machine, `${machine}.local`].includes(name);
+  const { origin } = req.headers;
+  return known && (!origin || origin.toLowerCase() === `http://${host}`);
+}
+
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
   });
   res.end(body);
 }
@@ -134,6 +149,16 @@ function sendFile(req, res, filePath) {
   const mime = mimeOf(path.basename(filePath));
   const total = st.size;
   const range = req.headers.range;
+  const headers = {
+    'Content-Type': mime,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=60',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  // Um SVG baixado pode trazer script; aberto sozinho, fica sem permissões.
+  if (mime === 'image/svg+xml') headers['Content-Security-Policy'] = 'sandbox';
+  // Arquivo bloqueado ou leitor que desiste a meio: encerra só esta resposta, não a app.
+  const send = (options) => pipeline(fs.createReadStream(filePath, options), res, () => {});
 
   if (range) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -149,25 +174,16 @@ function sendFile(req, res, filePath) {
     }
     end = Math.min(end, total - 1);
     res.writeHead(206, {
+      ...headers,
       'Content-Range': `bytes ${start}-${end}/${total}`,
-      'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1,
-      'Content-Type': mime,
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'private, max-age=60',
     });
-    fs.createReadStream(filePath, { start, end }).pipe(res);
+    send({ start, end });
     return;
   }
 
-  res.writeHead(200, {
-    'Content-Type': mime,
-    'Content-Length': total,
-    'Accept-Ranges': 'bytes',
-    'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'private, max-age=60',
-  });
-  fs.createReadStream(filePath).pipe(res);
+  res.writeHead(200, { ...headers, 'Content-Length': total });
+  send();
 }
 
 function browserHtml(port) {
@@ -176,26 +192,29 @@ function browserHtml(port) {
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>ClevenRec · Mídia PC</title>
+<title>Filink · Mídia PC</title>
 <style>
-  :root { color-scheme: dark; --bg:#0e1116; --panel:#171b22; --text:#e8eaed; --muted:#9aa3b2; --accent:#5b9cff; }
+  :root { color-scheme: dark; --bg:#0a0a0a; --panel:#131313; --hover:#202020; --line:#2a2a2a; --text:#f2f2f2; --muted:#a3a3a3; --accent:#ffffff; --on-accent:#0a0a0a; }
+  @media (prefers-color-scheme: light) { :root { color-scheme: light; --bg:#f3f3f3; --panel:#ffffff; --hover:#ebebeb; --line:#dedede; --text:#141414; --muted:#565656; --accent:#141414; --on-accent:#ffffff; } }
   * { box-sizing: border-box; }
   body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:16px 20px; border-bottom:1px solid #262c36; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header { padding:16px 20px; border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
   h1 { margin:0; font-size:16px; font-weight:650; }
   .muted { color:var(--muted); font-size:12px; }
   main { display:grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 58px); }
   @media (max-width:800px){ main { grid-template-columns:1fr; } }
   aside, section { padding:14px 16px; }
-  aside { border-right:1px solid #262c36; background:var(--panel); }
+  aside { border-right:1px solid var(--line); background:var(--panel); }
   button.root, button.item {
     display:block; width:100%; text-align:left; background:transparent; border:0;
     color:var(--text); padding:8px 10px; border-radius:8px; cursor:pointer;
   }
-  button.root:hover, button.item:hover, button.root.is-active, button.item.is-active { background:#222833; }
+  button.root:hover, button.item:hover { background:var(--hover); }
+  button.root.is-active, button.item.is-active { background:var(--accent); color:var(--on-accent); }
+  button:focus-visible { outline:2px solid var(--text); outline-offset:-2px; }
   #crumb { margin-bottom:10px; color:var(--muted); font-size:12px; word-break:break-all; }
   #list { display:flex; flex-direction:column; gap:2px; max-height:70vh; overflow:auto; }
-  #preview { min-height:240px; background:#0a0c10; border-radius:12px; padding:12px; display:flex; align-items:center; justify-content:center; }
+  #preview { min-height:240px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px; display:flex; align-items:center; justify-content:center; }
   #preview img, #preview video { max-width:100%; max-height:70vh; border-radius:8px; }
   #preview audio { width:100%; }
   #preview iframe { width:100%; height:70vh; border:0; border-radius:8px; background:#111; }
@@ -205,7 +224,7 @@ function browserHtml(port) {
 </head>
 <body>
 <header>
-  <h1>ClevenRec · Mídia do PC</h1>
+  <h1>Filink · Mídia do PC</h1>
   <span class="muted">http://127.0.0.1:${port}</span>
 </header>
 <main>
@@ -216,7 +235,7 @@ function browserHtml(port) {
     <div id="list"></div>
   </aside>
   <section>
-    <div id="preview"><span class="muted">Selecione um ficheiro</span></div>
+    <div id="preview"><span class="muted">Selecione um arquivo</span></div>
     <div id="meta"></div>
   </section>
 </main>
@@ -312,18 +331,10 @@ function startMediaServer(options = {}) {
     : () => [];
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET,OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type,Range',
-      });
-      return res.end();
-    }
+    if (!isTrustedRequest(req)) return sendJson(res, 403, { success: false, message: 'Origem não permitida.' });
 
     try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/browse')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
         return res.end(browserHtml(MEDIA_PORT));
@@ -382,7 +393,7 @@ function startMediaServer(options = {}) {
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(MEDIA_PORT, '127.0.0.1', () => {
+    server.listen(options.port ?? MEDIA_PORT, '127.0.0.1', () => {
       resolve({
         server,
         port: MEDIA_PORT,
@@ -395,9 +406,7 @@ function startMediaServer(options = {}) {
 
 module.exports = {
   startMediaServer,
-  MEDIA_PORT,
-  kindOf,
-  mimeOf,
+  isTrustedRequest,
   resolveUnderRoots,
   listDir,
   sendFile,

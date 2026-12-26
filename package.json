@@ -1,10 +1,11 @@
 {
   "name": "clevenrec",
   "version": "1.2.0",
-  "description": "ClevenRec - gravacao scrcpy (video) + OBS (audio) com sync",
+  "description": "Filink - tela, gravacao e arquivos do celular no PC",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node tests/run.js",
     "build": "electron-builder --win",
     "build:win": "electron-builder --win nsis portable --x64",
     "dist": "npm run build:win"
@@ -21,7 +22,7 @@
   },
   "build": {
     "appId": "com.cleven.clevenrec",
-    "productName": "ClevenRec",
+    "productName": "Filink",
     "copyright": "Copyright © Cleven",
     "asar": true,
     "directories": {
@@ -30,10 +31,12 @@
     },
     "files": [
       "main.js",
+      "crash-guard.js",
       "preload.js",
       "renderer.js",
       "remote-server.js",
       "media-server.js",
+      "device-paths.js",
       "win-window.ps1",
       "index.html",
       "mobile.html",
@@ -68,8 +71,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "ClevenRec",
-      "uninstallDisplayName": "ClevenRec"
+      "shortcutName": "Filink",
+      "uninstallDisplayName": "Filink"
     },
     "portable": {
       "artifactName": "${productName}-${version}-portable.exe"

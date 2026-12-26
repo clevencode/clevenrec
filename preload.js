@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   startRecording: (options) => ipcRenderer.invoke('start-recording', options),
@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('api', {
   saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
   activateConnection: (payload) => ipcRenderer.invoke('activate-connection', payload),
   chooseFolder: () => ipcRenderer.invoke('choose-folder'),
+  getTheme: () => ipcRenderer.invoke('get-theme'),
+  setTheme: (theme) => ipcRenderer.invoke('set-theme', theme),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
@@ -23,14 +25,19 @@ contextBridge.exposeInMainWorld('api', {
   transferChooseSaveDir: () => ipcRenderer.invoke('transfer-choose-save-dir'),
   transferPush: (payload) => ipcRenderer.invoke('transfer-push', payload),
   transferPull: (payload) => ipcRenderer.invoke('transfer-pull', payload),
+  transferResolveConflicts: (payload) => ipcRenderer.invoke('transfer-resolve-conflicts', payload),
+  transferOpen: (payload) => ipcRenderer.invoke('transfer-open', payload),
+  pathForFile: (file) => webUtils.getPathForFile(file),
   transferCancel: () => ipcRenderer.invoke('transfer-cancel'),
   transferPreview: (payload) => ipcRenderer.invoke('transfer-preview', payload),
+  fileThumb: (payload) => ipcRenderer.invoke('file-thumb', payload),
   pcRoots: () => ipcRenderer.invoke('pc-roots'),
   pcList: (payload) => ipcRenderer.invoke('pc-list', payload),
   pcPreview: (payload) => ipcRenderer.invoke('pc-preview', payload),
   getMediaServerInfo: () => ipcRenderer.invoke('get-media-server-info'),
   openMediaServer: () => ipcRenderer.invoke('open-media-server'),
   openPath: (target) => ipcRenderer.invoke('open-path', target),
+  showInFolder: (target) => ipcRenderer.invoke('show-in-folder', target),
 
   onRecordingStarted: (callback) => ipcRenderer.on('recording-started', (event, data) => callback(data)),
   onRecordingPaused: (callback) => ipcRenderer.on('recording-paused', (event, data) => callback(data)),
@@ -38,6 +45,7 @@ contextBridge.exposeInMainWorld('api', {
   onRecordingFinalize: (callback) => ipcRenderer.on('recording-finalize', (event, data) => callback(data)),
   onRecordingStopped: (callback) => ipcRenderer.on('recording-stopped', (event, data) => callback(data)),
   onRecordingError: (callback) => ipcRenderer.on('recording-error', (event, msg) => callback(msg)),
+  onAppFailure: (callback) => ipcRenderer.on('app-failure', (event, data) => callback(data)),
   onStatusText: (callback) => ipcRenderer.on('status-text', (event, text) => callback(text)),
   onUpdateStatus: (callback) => ipcRenderer.on('update-status', (event, data) => callback(data)),
   onTransferProgress: (callback) => ipcRenderer.on('transfer-progress', (event, data) => callback(data)),
