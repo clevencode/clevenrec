@@ -32,6 +32,7 @@
     "files": [
       "main.js",
       "crash-guard.js",
+      "transfer-meter.js",
       "preload.js",
       "renderer.js",
       "remote-server.js",
