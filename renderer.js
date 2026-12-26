@@ -76,7 +76,8 @@ const els = {
   transferProgressTrack: document.getElementById('transferProgressTrack'),
   transferProgressEta: document.getElementById('transferProgressEta'),
   btnTransferCancel: document.getElementById('btnTransferCancel'),
-  transferCats: document.getElementById('transferCats'),
+  transferType: document.getElementById('transferType'),
+  filesView: document.getElementById('filesView'),
   transferSearch: document.getElementById('transferSearch'),
   transferSelectAll: document.getElementById('transferSelectAll'),
   btnTransferSendPc: document.getElementById('btnTransferSendPc'),
@@ -103,8 +104,6 @@ const els = {
   transferPreviewVideo: document.getElementById('transferPreviewVideo'),
   transferPreviewPdf: document.getElementById('transferPreviewPdf'),
   transferPreviewText: document.getElementById('transferPreviewText'),
-  btnTransferUp: document.getElementById('btnTransferUp'),
-  btnTransferBack: document.getElementById('btnTransferBack'),
   btnTransferOpen: document.getElementById('btnTransferOpen'),
   btnTransferRefresh: document.getElementById('btnTransferRefresh'),
   btnTransferPushFiles: document.getElementById('btnTransferPushFiles'),
@@ -314,10 +313,6 @@ function getAudioSource() {
   if (isKnownAudioSource(raw)) return raw;
   if (raw === 'pc') return 'pc-desktop';
   return els.useObsAudio?.checked ? 'pc-desktop' : 'none';
-}
-
-function withAudioSelected() {
-  return getAudioSource() !== 'none';
 }
 
 function updateSessionCopy() {
@@ -655,7 +650,8 @@ function setControlsEnabled(enabled) {
   ].forEach((el) => {
     if (el) el.disabled = !enabled;
   });
-  document.querySelectorAll('.phy-select').forEach((wrap) => {
+  // O filtro de Arquivos não é ajuste de captura: continua livre durante a gravação.
+  document.querySelectorAll('.view:not(#transferPanel) .phy-select').forEach((wrap) => {
     const trigger = wrap.querySelector('.phy-select-trigger');
     const select = wrap.querySelector('select');
     if (trigger) trigger.disabled = !enabled || !!select?.disabled;
@@ -663,6 +659,7 @@ function setControlsEnabled(enabled) {
   });
   syncAudioUI();
   syncScreenUI();
+  if (enabled) pumpThumbs();
 }
 
 /** Menus físicos — o popup nativo do Windows não herda o tema. */
@@ -687,6 +684,8 @@ function enhancePhysicalSelects() {
     trigger.setAttribute('aria-haspopup', 'listbox');
     trigger.setAttribute('aria-expanded', 'false');
     if (select.id) trigger.id = `${select.id}Trigger`;
+    if (select.title) trigger.title = select.title;
+    if (select.hasAttribute('aria-label')) trigger.setAttribute('aria-description', select.getAttribute('aria-label'));
     trigger.innerHTML = '<span class="phy-select-value"></span><span class="phy-select-caret" aria-hidden="true"></span>';
 
     const valueEl = trigger.querySelector('.phy-select-value');
@@ -702,13 +701,16 @@ function enhancePhysicalSelects() {
     function syncFromSelect() {
       const opt = selectedOption();
       valueEl.textContent = opt ? opt.textContent : '';
-      menu.querySelectorAll('.phy-select-option').forEach((btn) => {
+      if (menu.children.length !== select.options.length) buildOptions();
+      menu.querySelectorAll('.phy-select-option').forEach((btn, i) => {
+        btn.textContent = select.options[i].textContent;
+        btn.disabled = select.options[i].disabled;
         btn.classList.toggle('is-selected', btn.dataset.value === select.value);
       });
       trigger.disabled = !!select.disabled;
     }
 
-    function rebuildOptions() {
+    function buildOptions() {
       menu.innerHTML = '';
       Array.from(select.options).forEach((opt) => {
         const btn = document.createElement('button');
@@ -723,15 +725,15 @@ function enhancePhysicalSelects() {
           select.dispatchEvent(new Event('change', { bubbles: true }));
           syncFromSelect();
           closeMenu();
+          trigger.focus();
         });
         menu.appendChild(btn);
       });
-      syncFromSelect();
     }
 
     function positionMenu() {
       const r = trigger.getBoundingClientRect();
-      const menuH = Math.min(240, window.innerHeight * 0.42);
+      const menuH = Math.min(300, window.innerHeight * 0.5);
       const spaceBelow = window.innerHeight - r.bottom - 8;
       const openUp = spaceBelow < Math.min(menuH, 160) && r.top > spaceBelow;
 
@@ -783,7 +785,7 @@ function enhancePhysicalSelects() {
     });
 
     menu.addEventListener('keydown', (e) => {
-      const options = Array.from(menu.querySelectorAll('.phy-select-option'));
+      const options = Array.from(menu.querySelectorAll('.phy-select-option:not(:disabled)'));
       const idx = options.indexOf(document.activeElement);
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -822,7 +824,7 @@ function enhancePhysicalSelects() {
     });
 
     wrap.insertBefore(trigger, select);
-    rebuildOptions();
+    syncFromSelect();
     select._phySync = syncFromSelect;
   });
 
@@ -1531,11 +1533,11 @@ let transferBusy = false;
 let transferCanceling = false;
 let transferEntries = [];
 const DOWNLOAD_ROOT = '/sdcard/Download';
-const DOWNLOAD_ALIASES = ['/sdcard/Download', '/storage/emulated/0/Download'];
-let transferRoots = [
-  { id: 'download', label: 'Download', path: DOWNLOAD_ROOT, aliases: DOWNLOAD_ALIASES },
-];
-let transferRootId = 'download';
+/** O caminho começa na raiz real do celular; Download é só a pasta em que a app abre. */
+const INTERNAL_ROOT = { id: 'internal', label: 'Armazenamento interno', path: '/sdcard', aliases: ['/storage/emulated/0'] };
+let transferRoots = [INTERNAL_ROOT];
+let transferRootId = INTERNAL_ROOT.id;
+let lastPhonePath = DOWNLOAD_ROOT;
 let transferCurrentPath = DOWNLOAD_ROOT;
 let transferCategory = 'all';
 let transferPreviewToken = 0;
@@ -1685,12 +1687,12 @@ function rebuildPcRootButtons() {
 function rebuildPhoneRootButtons() {
   if (!els.transferRoots) return;
   els.transferRoots.innerHTML = `
-    <button class="btn-ghost is-active" type="button" data-root="download" aria-pressed="true">Download</button>
+    <button class="btn-ghost is-active" type="button" data-root="internal" aria-pressed="true">Interno</button>
     <button class="btn-ghost" type="button" data-root="sd" aria-pressed="false" disabled title="Sem cartão SD detectado">Cartão SD</button>
   `;
   els.transferRoots.querySelectorAll('[data-root]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      switchTransferRoot(btn.getAttribute('data-root') || 'download');
+      switchTransferRoot(btn.getAttribute('data-root'));
     });
   });
   syncTransferRootButtons();
@@ -1755,8 +1757,7 @@ async function switchFilesSource(next, path = '') {
     }
   } else {
     rebuildPhoneRootButtons();
-    const root = getActiveTransferRoot();
-    if (els.transferPath) els.transferPath.value = path || root?.path || DOWNLOAD_ROOT;
+    if (els.transferPath) els.transferPath.value = path || lastPhonePath;
     transferCurrentPath = els.transferPath?.value || DOWNLOAD_ROOT;
   }
   syncTransferNav();
@@ -1948,8 +1949,9 @@ function syncTransferRootButtons() {
     let active = false;
     let disabled = !!transferBusy || !filesPhoneReady;
     let title = filesPhoneReady ? '' : 'Conecte o celular primeiro';
-    if (key === 'download') {
-      active = transferRootId === 'download';
+    if (key === INTERNAL_ROOT.id) {
+      active = transferRootId === INTERNAL_ROOT.id;
+      if (filesPhoneReady) title = 'Armazenamento interno do celular';
     } else if (key === 'sd') {
       if (!hasSd) disabled = true;
       active = String(transferRootId).startsWith('sd');
@@ -2000,7 +2002,7 @@ function renderTransferCrumb(pathValue) {
       const current = i === segments.length - 1;
       const node = document.createElement(current ? 'span' : 'button');
       node.textContent = segment.name;
-      node.title = segment.name;
+      node.title = current ? segment.name : `Voltar para ${segment.name}`;
       if (current) node.setAttribute('aria-current', 'page');
       else {
         node.type = 'button';
@@ -2024,7 +2026,7 @@ function renderTransferCrumb(pathValue) {
   build(false);
 }
 
-/* —— Voltar —— */
+/* —— Voltar (Alt+← ou botão lateral do mouse) e subir (Alt+↑ ou Backspace) —— */
 
 /** Há celular com ADB pronto? Sem ele, locais e envios do celular ficam bloqueados. */
 let filesPhoneReady = false;
@@ -2039,10 +2041,6 @@ function setFilesPhoneReady(ready) {
   updateTransferActions({ skipHint: true });
 }
 
-function syncBackButton() {
-  els.btnTransferBack.disabled = transferBusy || !filesHistory.length;
-}
-
 /** Guarda a pasta que ficou para trás; recarregar a mesma pasta não conta. */
 function recordFilesPlace(path) {
   const moved = filesPlace && (filesPlace.source !== filesSource || filesPlace.path !== path);
@@ -2052,7 +2050,6 @@ function recordFilesPlace(path) {
   }
   filesGoingBack = false;
   filesPlace = { source: filesSource, path };
-  syncBackButton();
 }
 
 function goBackInFiles() {
@@ -2068,26 +2065,63 @@ function goBackInFiles() {
   else switchFilesSource(source, path);
 }
 
+function goUpInFiles() {
+  if (transferBusy) return;
+  if (filesSource === 'pc') {
+    const cur = normalizeLocalPath(els.transferPath.value || pcCurrentPath);
+    if (isPcRootPath(cur)) return;
+    const parts = cur.split(/[\\/]/);
+    parts.pop();
+    let parent = parts.join('\\');
+    if (/^[A-Za-z]:$/.test(parent)) parent = `${parent}\\`;
+    if (!parent || !pcRoots.some((r) => {
+      const base = normalizeLocalPath(r.path).toLowerCase();
+      const p = normalizeLocalPath(parent).toLowerCase();
+      return p === base || p.startsWith(`${base}\\`) || p.startsWith(`${base}/`);
+    })) {
+      parent = getActivePcRoot()?.path || cur;
+    }
+    transferPendingNames = [cur.split(/[\\/]/).pop()];
+    navigateTransfer(parent);
+    return;
+  }
+  const cur = clampToFilesRoot(els.transferPath.value || DOWNLOAD_ROOT);
+  if (isFilesRoot(cur)) return;
+  const root = findRootForPath(cur) || getActiveTransferRoot();
+  const idx = cur.lastIndexOf('/');
+  let parent = idx > 0 ? cur.slice(0, idx) : (root?.path || DOWNLOAD_ROOT);
+  const bases = rootBasePaths(root);
+  const stillInside = bases.some((base) => parent === base || parent.startsWith(`${base}/`));
+  if (!stillInside) parent = root?.path || DOWNLOAD_ROOT;
+  transferPendingNames = [cur.slice(idx + 1)];
+  navigateTransfer(clampToFilesRoot(parent));
+}
+
 function syncTransferNav() {
-  syncBackButton();
   if (filesSource === 'pc') {
     const path = normalizeLocalPath(els.transferPath?.value || pcCurrentPath || getActivePcRoot()?.path || '');
     if (els.transferPath) els.transferPath.value = path;
     pcCurrentPath = path;
     renderTransferCrumb(path);
-    if (els.btnTransferUp) els.btnTransferUp.disabled = !!transferBusy || isPcRootPath(path);
     syncTransferRootButtons();
     return;
   }
   const path = clampToFilesRoot(els.transferPath?.value || DOWNLOAD_ROOT);
   if (els.transferPath) els.transferPath.value = path;
   renderTransferCrumb(path);
-  if (els.btnTransferUp) els.btnTransferUp.disabled = !!transferBusy || isFilesRoot(path);
   syncTransferRootButtons();
 }
 
-function setButtonLabel(btn, text) {
+function setButtonLabel(btn, text, count = 0) {
   btn.querySelector('.btn-label').textContent = text;
+  if (count > 1) btn.dataset.count = count;
+  else delete btn.dataset.count;
+}
+
+/** Segunda linha da dica: o que o botão faz ou por que está bloqueado. */
+function setButtonHint(btn, text) {
+  btn.querySelector('.btn-why').textContent = text;
+  btn.setAttribute('aria-description', text);
 }
 
 /** Tipos que o Windows só exibe. Instaladores, scripts e desconhecidos precisam ser baixados. */
@@ -2104,22 +2138,22 @@ function updateTransferActions(options = {}) {
 
   els.btnTransferOpen.disabled = transferBusy || !canOpenPicked();
   setButtonLabel(els.btnTransferOpen, transferSelected ? (transferSelected.isDir ? 'Abrir pasta' : 'Abrir arquivo') : 'Abrir');
-  if (count !== 1) els.btnTransferOpen.title = 'Selecione um item para abrir';
-  else els.btnTransferOpen.title = canOpenPicked() ? 'Abre o item selecionado (Ctrl+O)' : 'Este tipo não abre direto. Use Baixar.';
+  if (count !== 1) setButtonHint(els.btnTransferOpen, 'Selecione um item para abrir');
+  else setButtonHint(els.btnTransferOpen, canOpenPicked() ? 'Abre o item selecionado (Ctrl+O)' : 'Este tipo não abre direto. Use Baixar.');
 
   els.btnTransferPull.disabled = transferBusy || noPhone || !count;
-  setButtonLabel(els.btnTransferPull, count > 1 ? `Baixar ${count} itens` : 'Baixar');
-  els.btnTransferPull.title = count ? 'Salva a seleção no PC (Ctrl+S)' : 'Selecione itens na lista para baixar';
+  setButtonLabel(els.btnTransferPull, count > 1 ? `Baixar ${count} itens` : 'Baixar', count);
+  setButtonHint(els.btnTransferPull, count ? 'Salva a seleção no PC (Ctrl+S)' : 'Selecione itens na lista para baixar');
 
   els.btnTransferSendPc.disabled = transferBusy || noPhone || !count;
-  setButtonLabel(els.btnTransferSendPc, count > 1 ? `Enviar ${count} ao celular` : 'Enviar ao celular');
-  if (noPhone) els.btnTransferSendPc.title = needPhone;
-  else els.btnTransferSendPc.title = count ? 'Envia para a pasta Download do celular' : 'Selecione itens para enviar';
+  setButtonLabel(els.btnTransferSendPc, count > 1 ? `Enviar ${count} ao celular` : 'Enviar ao celular', count);
+  if (noPhone) setButtonHint(els.btnTransferSendPc, needPhone);
+  else setButtonHint(els.btnTransferSendPc, count ? 'Envia para a pasta Download do celular' : 'Selecione itens para enviar');
 
   els.btnTransferPushFiles.disabled = transferBusy || noPhone || pcMode;
-  els.btnTransferPushFiles.title = noPhone ? needPhone : 'Envia arquivos do PC para a pasta aberta no celular (Ctrl+U)';
+  setButtonHint(els.btnTransferPushFiles, noPhone ? needPhone : 'Envia arquivos do PC para a pasta aberta no celular (Ctrl+U)');
   els.btnTransferPushFolder.disabled = transferBusy || noPhone || pcMode;
-  els.btnTransferPushFolder.title = noPhone ? needPhone : 'Envia uma pasta (com subpastas) para a pasta aberta';
+  setButtonHint(els.btnTransferPushFolder, noPhone ? needPhone : 'Envia uma pasta (com subpastas) para a pasta aberta');
   if (options.skipHint || transferBusy) return;
   setTransferHint(defaultTransferHint());
 }
@@ -2134,16 +2168,17 @@ function setTransferBusy(busy, label, tone = '') {
   controls.forEach((el) => {
     if (el) el.disabled = !!busy;
   });
-  if (els.transferCats) {
-    syncTransferCatButtons();
-  }
+  syncTypeFilter();
   if (els.transferPanel) {
     els.transferPanel.classList.toggle('is-busy', !!busy);
   }
   syncTransferNav();
   updateTransferActions({ skipHint: true });
   if (label) setTransferHint(label, tone);
-  if (!busy) hideTransferProgress();
+  if (!busy) {
+    hideTransferProgress();
+    pumpThumbs();
+  }
 }
 
 async function refreshTransferRoots() {
@@ -2151,16 +2186,10 @@ async function refreshTransferRoots() {
   try {
     const result = await window.api.transferRoots();
     if (!result?.success || !Array.isArray(result.roots)) return;
-    const download = result.roots.find((r) => r.id === 'download') || {
-      id: 'download',
-      label: 'Download',
-      path: DOWNLOAD_ROOT,
-      aliases: DOWNLOAD_ALIASES,
-    };
     const sd = result.roots.filter((r) => String(r.id).startsWith('sd'));
-    transferRoots = [download, ...sd];
+    transferRoots = [INTERNAL_ROOT, ...sd];
     if (!transferRoots.some((r) => r.id === transferRootId)) {
-      transferRootId = 'download';
+      transferRootId = INTERNAL_ROOT.id;
     }
     syncTransferRootButtons();
   } catch {
@@ -2171,8 +2200,8 @@ async function refreshTransferRoots() {
 async function switchTransferRoot(rootKey) {
   if (transferBusy) return;
   let next = null;
-  if (rootKey === 'download') {
-    next = transferRoots.find((r) => r.id === 'download');
+  if (rootKey === INTERNAL_ROOT.id) {
+    next = INTERNAL_ROOT;
   } else if (rootKey === 'sd') {
     next = transferRoots.find((r) => String(r.id).startsWith('sd'));
   }
@@ -2232,26 +2261,22 @@ function countByCategory(entries) {
   return counts;
 }
 
-function syncTransferCatButtons(counts = null) {
-  if (!els.transferCats) return;
-  const tallies = counts || countByCategory(
-    transferEntries.map((entry) => ({ ...entry, category: categorizeEntry(entry) }))
-  );
-  els.transferCats.querySelectorAll('[data-cat]').forEach((btn) => {
-    const cat = btn.getAttribute('data-cat') || 'all';
-    btn.classList.toggle('is-active', cat === transferCategory);
-    btn.setAttribute('aria-pressed', cat === transferCategory ? 'true' : 'false');
-    btn.disabled = transferBusy || (cat !== 'all' && cat !== transferCategory && !tallies[cat]);
-    const base = btn.dataset.label || btn.textContent.split('·')[0].trim();
-    btn.dataset.label = base;
-    if (cat === 'all') {
-      const total = transferEntries.length;
-      btn.textContent = total ? `${base} · ${total}` : base;
-    } else {
-      const n = tallies[cat] || 0;
-      btn.textContent = n ? `${base} · ${n}` : base;
-    }
+/** Um filtro só, discreto: a lista mostra tudo misturado até alguém escolher um tipo. */
+function syncTypeFilter() {
+  const tallies = countByCategory(transferEntries);
+  const options = [['all', 'Todos os tipos'], ...TRANSFER_CAT_ORDER.map((cat) => [cat, TRANSFER_CAT_LABELS[cat]])];
+  if (!els.transferType.options.length) {
+    els.transferType.append(...options.map(([value, label]) => new Option(label, value)));
+  }
+  options.forEach(([cat, label], i) => {
+    if (cat === 'all') return;
+    const option = els.transferType.options[i];
+    option.text = tallies[cat] ? `${label} (${tallies[cat]})` : label;
+    option.disabled = !tallies[cat];
   });
+  els.transferType.value = transferCategory;
+  els.transferType.disabled = transferBusy || !transferEntries.length;
+  els.transferType.classList.toggle('is-on', transferCategory !== 'all');
 }
 
 function stopPreviewMedia() {
@@ -2325,7 +2350,7 @@ function sortTransferEntries(entries) {
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     let order = 0;
     if (value) order = value(a) - value(b);
-    else if (key === 'type') order = nameCollator.compare(TRANSFER_CAT_LABELS[a.category], TRANSFER_CAT_LABELS[b.category]);
+    else if (key === 'type') order = nameCollator.compare(kindLabel(a), kindLabel(b));
     else order = nameCollator.compare(a.name, b.name);
     return (order * dir) || nameCollator.compare(a.name, b.name);
   });
@@ -2346,12 +2371,19 @@ function foldText(text) {
   return String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
+/** Criados uma vez: um formatador por linha travava pastas com milhares de itens. */
+const DATE_FORMATS = {
+  time: new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+  day: new Intl.DateTimeFormat('pt-BR'),
+  short: new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }),
+};
+
 function formatModified(ms) {
   if (!ms) return '';
   const date = new Date(ms);
   return date.toDateString() === new Date().toDateString()
-    ? `Hoje, ${date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
-    : date.toLocaleDateString('pt-BR');
+    ? `Hoje, ${DATE_FORMATS.time.format(date)}`
+    : DATE_FORMATS.day.format(date);
 }
 
 function plural(n, one, many) {
@@ -2453,6 +2485,12 @@ const TRANSFER_KIND_NAMES = {
   docs: 'Documento',
   other: 'Arquivo',
 };
+/** Tipo de cada item, não do grupo: “Imagem PNG”, “Documento PDF”, “Pasta”. */
+function kindLabel(entry) {
+  const ext = entry.isDir ? '' : fileExtension(entry.name).toUpperCase();
+  return [TRANSFER_KIND_NAMES[categorizeEntry(entry)], ext].filter(Boolean).join(' ');
+}
+
 const MB = 1024 * 1024;
 /** No celular a prévia copia o arquivo inteiro: acima disto, só a pedido. */
 const PREVIEW_AUTO_BYTES = 10 * MB;
@@ -2517,12 +2555,20 @@ function setDetailsStage(state, { text = '', action = null } = {}) {
 function setDetailsList(title, rows, more = 0) {
   els.detailsList.hidden = !rows.length;
   els.detailsListTitle.textContent = title;
-  els.detailsListItems.replaceChildren(...rows.map(({ icon, name, value }) => {
+  els.detailsListItems.replaceChildren(...rows.map(({ icon, name, value, pick }) => {
     const li = document.createElement('li');
-    li.innerHTML = `<span class="xfer-icon" aria-hidden="true">${icon}</span><span class="details-item-name"></span><span class="details-item-value"></span>`;
-    li.children[1].textContent = name;
-    li.children[1].title = name;
-    li.children[2].textContent = value;
+    let row = li;
+    if (pick) {
+      row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'details-pick';
+      row.addEventListener('click', pick);
+      li.append(row);
+    }
+    row.innerHTML = `<span class="xfer-icon" aria-hidden="true">${icon}</span><span class="details-item-name"></span><span class="details-item-value"></span>`;
+    row.children[1].textContent = name;
+    row.children[1].title = name;
+    row.children[2].textContent = value;
     return li;
   }));
   if (!more) return;
@@ -2555,19 +2601,6 @@ function countLabel(items) {
   ].filter(Boolean).join(', ');
 }
 
-/** Uma linha por tipo: quantos itens e quanto ocupam. */
-function typeBreakdown(items) {
-  return TRANSFER_CAT_ORDER.map((cat) => {
-    const group = items.filter((item) => categorizeEntry(item) === cat);
-    return {
-      icon: TRANSFER_CAT_ICONS[cat],
-      name: TRANSFER_CAT_LABELS[cat],
-      value: [group.length, cat === 'folders' ? '' : formatSize(sumFileSizes(group))].filter(Boolean).join(' · '),
-      count: group.length,
-    };
-  }).filter((row) => row.count);
-}
-
 function placeLabel(path) {
   return filesSource === 'pc' ? pcBreadcrumb(path) : filesBreadcrumb(path);
 }
@@ -2581,9 +2614,28 @@ function showFolderOverview() {
     return;
   }
   const label = placeLabel(transferCurrentPath);
-  setDetailsHeader(TRANSFER_CAT_ICONS.folders, label.split(' / ').pop(), 'Pasta aberta · selecione um item para ver os detalhes');
-  setDetailsProps([]);
-  setDetailsList('Nesta pasta', typeBreakdown(transferEntries));
+  setDetailsHeader(TRANSFER_CAT_ICONS.folders, label.split(' / ').pop(), 'Pasta aberta');
+  setDetailsProps([
+    ['Conteúdo', countLabel(transferEntries)],
+    ['Tamanho', [formatSize(sumFileSizes(transferEntries)), transferEntries.some((e) => e.isDir) ? 'sem contar as pastas' : ''].filter(Boolean).join(' · ')],
+    ['Local', label, { copy: true }],
+  ]);
+  const files = transferEntries.filter((e) => !e.isDir).sort((a, b) => (b.modified || 0) - (a.modified || 0));
+  setDetailsList('Arquivos mais recentes', files.slice(0, FOLDER_PEEK).map((file) => ({
+    icon: transferIconFor(file),
+    name: file.name,
+    value: formatModified(file.modified),
+    pick: () => pickListedItem(file.name),
+  })));
+}
+
+/** Seleciona na lista um arquivo citado nos detalhes, mesmo que um filtro o esconda. */
+function pickListedItem(name) {
+  if (transferBusy) return;
+  if (!transferRows().some((li) => li.dataset.name === name)) resetTransferFilters();
+  transferPendingNames = [name];
+  renderTransferList(transferEntries, transferCurrentPath);
+  els.transferList.focus();
 }
 
 function showMultiDetails() {
@@ -2592,7 +2644,11 @@ function showMultiDetails() {
   const folders = items.some((i) => i.isDir);
   setDetailsHeader(TRANSFER_CAT_ICONS.other, `${items.length} itens selecionados`, countLabel(items));
   setDetailsProps([['Tamanho', [formatSize(sumFileSizes(items)), folders ? 'sem contar as pastas' : ''].filter(Boolean).join(' · ')]]);
-  setDetailsList('Por tipo', typeBreakdown(items));
+  setDetailsList('Itens', items.slice(0, FOLDER_PEEK).map((item) => ({
+    icon: transferIconFor(item),
+    name: item.name,
+    value: item.isDir ? '' : formatSize(item.size),
+  })), Math.max(0, items.length - FOLDER_PEEK));
 }
 
 async function showFolderContents(path, token) {
@@ -2696,10 +2752,8 @@ async function loadFilePreview(entry, path, token) {
 function showItemDetails(entry, path, delay = 0) {
   const token = resetDetails();
   const cat = categorizeEntry(entry);
-  const ext = fileExtension(entry.name);
-  const kind = [TRANSFER_KIND_NAMES[cat], entry.isDir || !ext ? '' : ext.toUpperCase()].filter(Boolean).join(' ');
   const size = entry.isDir ? '' : formatSize(entry.size);
-  setDetailsHeader(transferIconFor(entry), entry.name, [kind, size].filter(Boolean).join(' · '));
+  setDetailsHeader(transferIconFor(entry), entry.name, [kindLabel(entry), size].filter(Boolean).join(' · '));
   setDetailsProps([
     ['Modificado', entry.modified ? new Date(entry.modified).toLocaleString('pt-BR', { dateStyle: 'long', timeStyle: 'short' }) : ''],
     ['Local', placeLabel(transferCurrentPath), { copy: true }],
@@ -2771,6 +2825,107 @@ function openTransferRow(li) {
   openSelectedItem();
 }
 
+/* —— Lista ou grade —— */
+
+const FILES_VIEW_KEY = 'clevenrec.files.view';
+const THUMB_EDGE = 240;
+const THUMB_CACHE_MAX = 500;
+let filesView = localStorage.getItem(FILES_VIEW_KEY) === 'grid' ? 'grid' : 'list';
+/** Versão do arquivo → URL da miniatura; '' marca imagem inválida. Falha de leitura não fica guardada. */
+const thumbCache = new Map();
+const thumbQueue = new Set();
+let thumbsLoading = 0;
+
+/** Só o que está à vista entra na fila; o que saiu da tela antes da vez não é copiado. */
+const thumbObserver = new IntersectionObserver((changes) => {
+  changes.forEach(({ target, isIntersecting }) => {
+    if (isIntersecting) thumbQueue.add(target);
+    else thumbQueue.delete(target);
+  });
+  pumpThumbs();
+}, { root: els.transferList, rootMargin: '120px' });
+
+function thumbKey(li) {
+  return [filesSource, li.dataset.path, li.transferEntry.size, li.transferEntry.modified].join('|');
+}
+
+function showThumb(li, url) {
+  if (!url) return;
+  const img = new Image();
+  img.alt = '';
+  img.draggable = false;
+  img.src = url;
+  li.querySelector('.xfer-icon').replaceChildren(img);
+}
+
+function prepareThumb(li) {
+  const entry = li.transferEntry;
+  if (li.dataset.cat !== 'images' || entry.size > PREVIEW_AUTO_BYTES) return;
+  const key = thumbKey(li);
+  if (thumbCache.has(key)) showThumb(li, thumbCache.get(key));
+  else thumbObserver.observe(li);
+}
+
+async function makeThumb(li) {
+  const result = await window.api.fileThumb({ source: filesSource, path: li.dataset.path, size: li.transferEntry.size });
+  if (!result?.success) return null;
+  const bitmap = await createImageBitmap(new Blob([result.bytes], { type: result.mime }));
+  const scale = Math.min(1, THUMB_EDGE / Math.min(bitmap.width, bitmap.height));
+  const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+  const context = canvas.getContext('2d');
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return URL.createObjectURL(await canvas.convertToBlob({ type: 'image/webp', quality: 0.8 }));
+}
+
+/** Duas cópias por vez, e nenhuma durante transferência ou gravação: ambas usam o mesmo cabo. */
+function pumpThumbs() {
+  while (thumbsLoading < 2 && thumbQueue.size && !transferBusy && !isActive) {
+    const [li] = thumbQueue;
+    const key = thumbKey(li);
+    thumbQueue.delete(li);
+    thumbObserver.unobserve(li);
+    thumbsLoading += 1;
+    makeThumb(li).catch(() => '').then((url) => {
+      if (url !== null) thumbCache.set(key, url);
+      if (thumbCache.size > THUMB_CACHE_MAX) {
+        const [oldest, oldUrl] = thumbCache.entries().next().value;
+        thumbCache.delete(oldest);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+      }
+      // Uma sincronização pode ter redesenhado a lista enquanto a imagem vinha.
+      const current = li.isConnected ? li : transferRows().find((row) => thumbKey(row) === key);
+      if (current && filesView === 'grid') showThumb(current, url);
+      thumbsLoading -= 1;
+      pumpThumbs();
+    });
+  }
+}
+
+function syncFilesView() {
+  els.transferList.dataset.view = filesView;
+  els.filesView.querySelectorAll('[data-mode]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', btn.dataset.mode === filesView ? 'true' : 'false');
+  });
+}
+
+function setFilesView(mode) {
+  if (mode === filesView) return;
+  filesView = mode;
+  localStorage.setItem(FILES_VIEW_KEY, mode);
+  syncFilesView();
+  if (!transferEntries.length) return;
+  renderTransferList(transferEntries, transferCurrentPath, { quiet: true });
+  transferRows().find((li) => li.dataset.path === transferFocusPath)?.scrollIntoView({ block: 'nearest' });
+}
+
+els.filesView.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-mode]');
+  if (btn) setFilesView(btn.dataset.mode);
+});
+syncFilesView();
+
 function appendTransferEntry(entry, currentPath) {
   const li = document.createElement('li');
   const cat = categorizeEntry(entry);
@@ -2790,13 +2945,14 @@ function appendTransferEntry(entry, currentPath) {
     <span class="xfer-type"></span>
     <span class="xfer-size"></span>
   `;
-  const modified = entry.modified ? new Date(entry.modified).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '';
-  li.title = [entry.name, modified && `Modificado em ${modified}`].filter(Boolean).join('\n');
+  const modified = entry.modified ? DATE_FORMATS.short.format(entry.modified) : '';
+  li.title = [entry.name, [kindLabel(entry), entry.isDir ? '' : formatSize(entry.size)].filter(Boolean).join(' · '), modified && `Modificado em ${modified}`].filter(Boolean).join('\n');
   li.querySelector('.xfer-name').textContent = entry.name;
   li.querySelector('.xfer-date').textContent = formatModified(entry.modified);
-  li.querySelector('.xfer-type').textContent = entry.isDir ? 'Pasta' : (TRANSFER_CAT_LABELS[cat] || 'Outros');
+  li.querySelector('.xfer-type').textContent = kindLabel(entry);
   li.querySelector('.xfer-size').textContent = entry.isDir ? '' : formatSize(entry.size);
   els.transferList.appendChild(li);
+  if (filesView === 'grid') prepareThumb(li);
 }
 
 /** Estado vazio ou de erro: diz o que houve e oferece o próximo passo. */
@@ -2823,7 +2979,7 @@ function showListFailure(title, message) {
   recordFilesPlace(els.transferPath.value);
   transferPendingNames = null;
   transferEntries = [];
-  syncTransferCatButtons();
+  syncTypeFilter();
   showListMessage(title, message, [{ label: 'Tentar de novo', run: () => refreshTransferList() }]);
   clearTransferPick({ skipHint: true });
   syncTransferNav();
@@ -2836,10 +2992,16 @@ function resetTransferFilters() {
   els.transferSearch.value = '';
 }
 
-function renderTransferList(entries = [], currentPath) {
+function renderTransferList(entries = [], currentPath, { quiet = false } = {}) {
   if (!els.transferList) return;
   const nextPath = currentPath || transferCurrentPath;
   const samePlace = nextPath === transferCurrentPath;
+  const versionOf = () => {
+    const e = transferSelected && transferRows().find((li) => li.dataset.path === transferSelected.path)?.transferEntry;
+    return e ? [transferSelected.path, e.size, e.modified].join('|') : '';
+  };
+  const before = quiet ? versionOf() : '';
+  const skipHint = quiet && els.transferHint.textContent !== defaultTransferHint();
   const scrollTop = samePlace ? els.transferList.scrollTop : 0;
   if (!samePlace) {
     resetTransferFilters();
@@ -2850,11 +3012,12 @@ function renderTransferList(entries = [], currentPath) {
   transferEntries = Array.isArray(entries) ? entries : [];
   folderPeekCache.clear();
   transferCurrentPath = nextPath;
+  if (filesSource === 'phone') lastPhonePath = nextPath;
   recordFilesPlace(nextPath);
   syncTransferNav();
 
   const enriched = transferEntries.map((entry) => ({ ...entry, category: categorizeEntry(entry) }));
-  syncTransferCatButtons(countByCategory(enriched));
+  syncTypeFilter();
 
   const query = foldText(transferQuery.trim());
   const visible = sortTransferEntries(enriched.filter((entry) => (
@@ -2862,6 +3025,8 @@ function renderTransferList(entries = [], currentPath) {
     && (!query || foldText(entry.name).includes(query))
   )));
 
+  thumbObserver.disconnect();
+  thumbQueue.clear();
   els.transferList.replaceChildren();
   visible.forEach((entry) => appendTransferEntry(entry, transferCurrentPath));
   if (!transferEntries.length) {
@@ -2898,7 +3063,9 @@ function renderTransferList(entries = [], currentPath) {
     transferFocusPath = chosen[0]?.dataset.path || '';
     transferAnchorPath = transferFocusPath;
   }
-  syncTransferSelection();
+  // Numa sincronização, a prévia só recomeça se o próprio arquivo mudou.
+  transferSelected = transferPicked.size === 1 ? [...transferPicked.values()][0] : null;
+  syncTransferSelection({ keepPreview: !!before && before === versionOf(), skipHint });
   els.transferList.scrollTop = scrollTop;
   if (pending && chosen[0]) chosen[0].scrollIntoView({ block: 'nearest' });
 }
@@ -2978,7 +3145,7 @@ async function refreshTransferList(options = {}) {
     }
     setFilesPhoneReady(true);
     els.transferPath.value = clampToFilesRoot(result.path);
-    els.transferDevice.textContent = result.serial || 'conectado';
+    els.transferDevice.textContent = `${result.serial || 'Celular'} · sincronizado`;
     renderTransferList(result.entries || [], els.transferPath.value);
   } catch (err) {
     setTransferHint(err?.message || 'Erro ao listar pasta.');
@@ -3147,7 +3314,6 @@ async function pullFromDevice() {
 if (els.btnTransferRefresh) {
   els.btnTransferRefresh.addEventListener('click', () => refreshTransferList());
 }
-els.btnTransferBack.addEventListener('click', goBackInFiles);
 els.btnTransferOpen.addEventListener('click', openSelectedItem);
 els.btnDetails.addEventListener('click', () => setDetailsOpen(!detailsOpen));
 setDetailsOpen(detailsOpen);
@@ -3155,38 +3321,6 @@ setDetailsOpen(detailsOpen);
 window.addEventListener('mouseup', (e) => {
   if (e.button === 3 && !els.transferPanel.hidden) goBackInFiles();
 });
-if (els.btnTransferUp) {
-  els.btnTransferUp.addEventListener('click', () => {
-    if (filesSource === 'pc') {
-      const cur = normalizeLocalPath(els.transferPath.value || pcCurrentPath);
-      if (isPcRootPath(cur)) return;
-      const parts = cur.split(/[\\/]/);
-      parts.pop();
-      let parent = parts.join('\\');
-      if (/^[A-Za-z]:$/.test(parent)) parent = `${parent}\\`;
-      if (!parent || !pcRoots.some((r) => {
-        const base = normalizeLocalPath(r.path).toLowerCase();
-        const p = normalizeLocalPath(parent).toLowerCase();
-        return p === base || p.startsWith(`${base}\\`) || p.startsWith(`${base}/`);
-      })) {
-        parent = getActivePcRoot()?.path || cur;
-      }
-      transferPendingNames = [cur.split(/[\\/]/).pop()];
-      navigateTransfer(parent);
-      return;
-    }
-    const cur = clampToFilesRoot(els.transferPath.value || DOWNLOAD_ROOT);
-    if (isFilesRoot(cur)) return;
-    const root = findRootForPath(cur) || getActiveTransferRoot();
-    const idx = cur.lastIndexOf('/');
-    let parent = idx > 0 ? cur.slice(0, idx) : (root?.path || DOWNLOAD_ROOT);
-    const bases = rootBasePaths(root);
-    const stillInside = bases.some((base) => parent === base || parent.startsWith(`${base}/`));
-    if (!stillInside) parent = root?.path || DOWNLOAD_ROOT;
-    transferPendingNames = [cur.slice(idx + 1)];
-    navigateTransfer(clampToFilesRoot(parent));
-  });
-}
 if (els.transferSource) {
   els.transferSource.querySelectorAll('[data-source]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -3226,7 +3360,7 @@ if (els.btnOpenMediaServer) {
 if (els.transferRoots) {
   els.transferRoots.querySelectorAll('[data-root]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      switchTransferRoot(btn.getAttribute('data-root') || 'download');
+      switchTransferRoot(btn.getAttribute('data-root'));
     });
   });
 }
@@ -3246,16 +3380,10 @@ if (els.btnTransferCancel) {
     cancelTransfer();
   });
 }
-if (els.transferCats) {
-  els.transferCats.querySelectorAll('[data-cat]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (transferBusy) return;
-      transferCategory = btn.getAttribute('data-cat') || 'all';
-      syncTransferCatButtons();
-      renderTransferList(transferEntries, transferCurrentPath);
-    });
-  });
-}
+els.transferType.addEventListener('change', () => {
+  transferCategory = els.transferType.value;
+  renderTransferList(transferEntries, transferCurrentPath);
+});
 if (window.api.onTransferProgress) {
   window.api.onTransferProgress((data) => {
     if (!data || data.active === false) {
@@ -3324,7 +3452,7 @@ if (els.transferList) {
     if (transferBusy || e.altKey || e.metaKey || e.target !== list) return;
     if (e.key === 'Backspace') {
       e.preventDefault();
-      els.btnTransferUp?.click();
+      goUpInFiles();
       return;
     }
     const items = transferRows();
@@ -3336,11 +3464,16 @@ if (els.transferList) {
     }
     const index = items.findIndex((li) => li.dataset.path === transferFocusPath);
     const last = items.length - 1;
+    const grid = filesView === 'grid';
+    const row = grid ? getComputedStyle(list).gridTemplateColumns.split(' ').length : 1;
+    const page = grid ? row * 3 : 10;
+    const down = index < 0 ? 0 : index + row;
     const targets = {
-      ArrowDown: Math.min(index + 1, last),
-      ArrowUp: index < 0 ? last : Math.max(index - 1, 0),
-      PageDown: Math.min(Math.max(index, 0) + 10, last),
-      PageUp: Math.max(index - 10, 0),
+      ArrowDown: Math.min(down, last),
+      ArrowUp: index < 0 ? last : (index - row < 0 && grid ? index : Math.max(index - row, 0)),
+      ...(grid && { ArrowRight: Math.min(index + 1, last), ArrowLeft: Math.max(index - 1, 0) }),
+      PageDown: Math.min(Math.max(index, 0) + page, last),
+      PageUp: Math.max(index - page, 0),
       Home: 0,
       End: last,
     };
@@ -3421,7 +3554,7 @@ function closeFilesMenu({ refocus = false } = {}) {
 
 async function copyPickedPaths() {
   try {
-    await navigator.clipboard.writeText([...transferPicked.keys()].join('\n'));
+    await navigator.clipboard.writeText([...transferPicked.keys()].join('\n') || transferCurrentPath);
     setTransferHint(transferPicked.size > 1 ? 'Caminhos copiados.' : 'Caminho copiado.', 'ok');
   } catch (_) {
     setTransferHint('Não foi possível copiar.', 'error');
@@ -3591,8 +3724,8 @@ document.addEventListener('keydown', (e) => {
   } else if (ctrl && !e.shiftKey && key === 's') action = () => pressIfAvailable(els.btnTransferPull);
   else if (ctrl && !e.shiftKey && key === 'o') action = () => pressIfAvailable(els.btnTransferOpen);
   else if (e.altKey && !e.ctrlKey && key === 'p') action = () => pressIfAvailable(els.btnDetails);
-  else if (e.altKey && !e.ctrlKey && key === 'arrowleft') action = () => pressIfAvailable(els.btnTransferBack);
-  else if (e.altKey && !e.ctrlKey && key === 'arrowup') action = () => pressIfAvailable(els.btnTransferUp);
+  else if (e.altKey && !e.ctrlKey && key === 'arrowleft') action = () => els.transferPanel.hidden || goBackInFiles();
+  else if (e.altKey && !e.ctrlKey && key === 'arrowup') action = () => els.transferPanel.hidden || goUpInFiles();
   if (!action) return;
   e.preventDefault();
   if (!e.repeat) action();
@@ -3645,6 +3778,53 @@ if (window.api.transferDevices) {
   setTimeout(pollDevice, 2500);
   setInterval(pollDevice, DEVICE_POLL_MS);
   document.addEventListener('visibilitychange', pollDevice);
+}
+
+/* —— Pasta aberta em sincronia com o celular —— */
+
+const FOLDER_SYNC_MS = 4000;
+let folderSyncBusy = false;
+
+/** Um filtro ou uma busca não pode esconder, em silêncio, o que acabou de chegar ao celular. */
+function announceHiddenArrivals(arrivals) {
+  const shown = new Set(transferRows().map((li) => li.dataset.name));
+  const hidden = arrivals.filter((entry) => !shown.has(entry.name)).length;
+  if (!hidden) return;
+  const cause = [transferCategory !== 'all' && 'pelo filtro', transferQuery.trim() && 'pela busca'].filter(Boolean).join(' e ');
+  setTransferHint(`${plural(hidden, 'item novo', 'itens novos')} no celular, fora da vista ${cause}.`, 'warn');
+}
+
+/** Relê a pasta aberta e só redesenha se algo mudou no celular. Seleção, rolagem e prévia ficam. */
+async function syncOpenFolder() {
+  const idle = () => filesSource === 'phone' && filesPhoneReady && !transferBusy
+    && !document.hidden && !els.transferPanel.hidden && els.filesMenu.hidden;
+  if (folderSyncBusy || isConnecting || isFinalizing || !idle()) return;
+  folderSyncBusy = true;
+  const path = els.transferPath.value;
+  try {
+    const result = await window.api.transferList({ path });
+    if (!idle() || path !== els.transferPath.value) return;
+    if (result?.success) {
+      if (JSON.stringify(result.entries) !== JSON.stringify(transferEntries)) {
+        const known = new Set(transferEntries.map((entry) => entry.name));
+        renderTransferList(result.entries, path, { quiet: true });
+        announceHiddenArrivals(result.entries.filter((entry) => !known.has(entry.name)));
+      }
+    } else if (/No such file/i.test(result?.message || '') && !isFilesRoot(path)) {
+      els.transferPath.value = path.slice(0, path.lastIndexOf('/'));
+      await refreshTransferList();
+      setTransferHint(`A pasta “${path.split('/').pop()}” não existe mais no celular.`, 'warn');
+    }
+  } catch (_) {
+    /* a próxima leitura tenta de novo */
+  } finally {
+    folderSyncBusy = false;
+  }
+}
+
+if (window.api.transferList) {
+  setInterval(syncOpenFolder, FOLDER_SYNC_MS);
+  document.addEventListener('visibilitychange', syncOpenFolder);
 }
 
 // Auto-refresh leve ao abrir

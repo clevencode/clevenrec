@@ -7,6 +7,13 @@ const { OBSWebSocket } = require('obs-websocket-js');
 const { autoUpdater } = require('electron-updater');
 const { startRemoteServer } = require('./remote-server');
 const { startMediaServer } = require('./media-server');
+const {
+  normalizeDevicePath,
+  isAllowedDevicePath,
+  parentDevicePath,
+  shellQuote,
+  parseLsLine,
+} = require('./device-paths');
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -51,7 +58,6 @@ let remoteInfo = { urls: [], primaryUrl: null, port: 8787 };
 let mediaServerInfo = { url: null, browseUrl: null, port: 8788 };
 let pathCache = null;
 const whichCache = new Map();
-const RELEASES_URL = 'https://github.com/clevencode/clevenrec/releases';
 
 function isPortableBuild() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) return true;
@@ -585,13 +591,6 @@ function buildRecordPath(dir, format = config.format) {
   return path.join(dir, `screenvid-${stamp}.${ext}`);
 }
 
-/** Parte N de uma sessão: screenvid-….mkv → screenvid-…-part001.mkv */
-function buildSegmentPath(basePath, partIndex) {
-  const ext = path.extname(basePath);
-  const stem = basePath.slice(0, -ext.length);
-  return `${stem}-part${String(partIndex).padStart(3, '0')}${ext}`;
-}
-
 function getElapsedMs() {
   let ms = sessionElapsedMs;
   if (isRecording && !isPaused && sessionRunningSince) {
@@ -738,6 +737,9 @@ function createWindow() {
     icon: APP_ICON
   });
 
+  // A janela tem acesso ao celular e aos arquivos: nunca sai da interface nem abre outra.
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   mainWindow.loadFile('index.html');
 
   mainWindow.on('close', (event) => {
@@ -3152,26 +3154,6 @@ ipcMain.handle('choose-folder', async () => {
   return null;
 });
 
-function normalizeDevicePath(input) {
-  const raw = String(input || '').trim().replace(/\\/g, '/');
-  if (!raw) return '/sdcard/Download';
-  let cleaned = raw.replace(/\/+/g, '/');
-  if (!cleaned.startsWith('/')) cleaned = `/${cleaned}`;
-  if (cleaned.length > 1 && cleaned.endsWith('/')) cleaned = cleaned.slice(0, -1);
-  return cleaned;
-}
-
-function isAllowedDevicePath(devicePath) {
-  const p = normalizeDevicePath(devicePath).toLowerCase();
-  return (
-    p === '/sdcard'
-    || p.startsWith('/sdcard/')
-    || p === '/storage/emulated/0'
-    || p.startsWith('/storage/emulated/0/')
-    || p.startsWith('/storage/')
-  );
-}
-
 /** Volumes removíveis sob /storage (exclui emulated/self). */
 async function listRemovableStorageRoots(adbPath, serial) {
   const result = await runAdb(
@@ -3194,7 +3176,7 @@ async function listRemovableStorageRoots(adbPath, serial) {
     // Confirma que a pasta lista (volume montado)
     const probe = await runAdb(
       adbPath,
-      ['-s', serial, 'shell', 'ls', '-la', '--', shellQuote(pathValue)],
+      ['-s', serial, 'shell', 'ls', '-la', '--', shellQuote(`${pathValue}/`)],
       { timeout: 8000 },
     );
     if (!probe.ok && !(probe.stdout || '').trim()) continue;
@@ -3206,56 +3188,6 @@ async function listRemovableStorageRoots(adbPath, serial) {
     });
   }
   return roots;
-}
-
-function parentDevicePath(devicePath) {
-  const p = normalizeDevicePath(devicePath);
-  if (p === '/' || p === '/sdcard' || p === '/storage/emulated/0') return p;
-  const idx = p.lastIndexOf('/');
-  if (idx <= 0) return '/';
-  return p.slice(0, idx) || '/';
-}
-
-/** O adb junta os argumentos numa linha de shell: sem aspas, uma pasta com espaço vira dois caminhos. */
-function shellQuote(value) {
-  return `'${String(value).replace(/'/g, "'\\''")}'`;
-}
-
-function parseLsLine(line) {
-  const long = /^(\S+)\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\d{4}-\d\d-\d\d)\s+(\d\d:\d\d)\s(.+)$/
-    .exec(String(line || '').replace(/\r$/, ''));
-  if (long) {
-    const [, mode, size, date, time, rawName] = long;
-    const name = (mode.startsWith('l') ? rawName.split(' -> ')[0] : rawName).replace(/\/$/, '');
-    if (name === '.' || name === '..') return null;
-    return {
-      name,
-      isDir: mode.startsWith('d') || (mode.startsWith('l') && rawName.endsWith('/')),
-      size: Number(size),
-      modified: new Date(`${date}T${time}`).getTime() || null,
-    };
-  }
-  const trimmed = String(line || '').trim();
-  if (!trimmed || trimmed.startsWith('total ')) return null;
-  // long listing: drwxrwx--- 2 ... name
-  const parts = trimmed.split(/\s+/);
-  if (parts.length < 8) {
-    // plain name fallback
-    const name = trimmed.replace(/\/$/, '');
-    if (!name || name === '.' || name === '..') return null;
-    return { name, isDir: trimmed.endsWith('/'), size: null, raw: trimmed };
-  }
-  const mode = parts[0];
-  // Symlink (l): só trata como pasta se o listing marcar com /
-  const isDir = mode.startsWith('d') || (mode.startsWith('l') && trimmed.endsWith('/'));
-  const size = /^\d+$/.test(parts[4]) ? Number(parts[4]) : null;
-  // date/time then name — name may contain spaces (index 7+)
-  let name = parts.slice(7).join(' ');
-  // some ls put year/time differently; if name empty, take last token
-  if (!name) name = parts[parts.length - 1];
-  name = name.replace(/\/$/, '');
-  if (!name || name === '.' || name === '..') return null;
-  return { name, isDir, size, raw: trimmed };
 }
 
 async function getPrimaryDeviceSerial() {
@@ -3304,10 +3236,10 @@ ipcMain.handle('transfer-roots', async () => safeIpc(async () => {
     serial: info.serial,
     roots: [
       {
-        id: 'download',
-        label: 'Download',
-        path: '/sdcard/Download',
-        aliases: ['/storage/emulated/0/Download'],
+        id: 'internal',
+        label: 'Armazenamento interno',
+        path: '/sdcard',
+        aliases: ['/storage/emulated/0'],
       },
       ...removable,
     ],
@@ -3324,7 +3256,8 @@ ipcMain.handle('transfer-list', async (_event, payload = {}) => safeIpc(async ()
 
   ensureRuntimePaths();
   const adbPath = getAdbPath();
-  const base = ['-s', info.serial, 'shell', 'ls', '-la', '--', shellQuote(dir)];
+  // /sdcard é um atalho: sem a barra final, o ls mostraria o atalho em vez do conteúdo.
+  const base = ['-s', info.serial, 'shell', 'ls', '-la', '--', shellQuote(`${dir}/`)];
   const result = await runAdb(adbPath, base, { timeout: 20000 });
   if (!result.ok && !(result.stdout || '').trim()) {
     return {
@@ -3557,7 +3490,7 @@ async function listDestinationNames(direction, dir) {
   const info = await getPrimaryDeviceSerial();
   if (!info.success) return info;
   ensureRuntimePaths();
-  const result = await runAdb(getAdbPath(), ['-s', info.serial, 'shell', 'ls', '-1', '-a', '--', shellQuote(remoteDir)], { timeout: 20000 });
+  const result = await runAdb(getAdbPath(), ['-s', info.serial, 'shell', 'ls', '-1', '-a', '--', shellQuote(`${remoteDir}/`)], { timeout: 20000 });
   if (!result.ok) {
     return { success: false, message: (result.stderr || 'Não foi possível verificar a pasta de destino.').trim().slice(0, 240) };
   }
@@ -3963,6 +3896,31 @@ ipcMain.handle('transfer-preview', async (_event, payload = {}) => safeIpc(async
 
   return payloadOut;
 }, 'Falha no preview'));
+
+const THUMB_MAX_BYTES = 10 * 1024 * 1024;
+
+/** Bytes de uma imagem para a miniatura da grade. Lidos direto, sem arquivo temporário. */
+ipcMain.handle('file-thumb', async (_event, payload = {}) => safeIpc(async () => {
+  const ext = path.extname(String(payload.path || '')).slice(1).toLowerCase();
+  if (resolvePreviewKind(ext) !== 'image' || Number(payload.size) > THUMB_MAX_BYTES) return { success: false };
+  const mime = PREVIEW_KINDS.image.mime(ext);
+  if (payload.source === 'pc') {
+    if (!isPcPathAllowed(payload.path)) return { success: false };
+    return { success: true, mime, bytes: await fs.promises.readFile(payload.path) };
+  }
+  const remotePath = normalizeDevicePath(payload.path);
+  if (!isAllowedDevicePath(remotePath)) return { success: false };
+  const info = await getPrimaryDeviceSerial();
+  if (!info.success) return { success: false };
+  ensureRuntimePaths();
+  const bytes = await new Promise((resolve) => {
+    // Um só argumento: separado, o exec-out trataria as aspas como parte do nome.
+    execFile(getAdbPath(), ['-s', info.serial, 'exec-out', `cat ${shellQuote(remotePath)}`], {
+      timeout: 20000, windowsHide: true, encoding: 'buffer', maxBuffer: THUMB_MAX_BYTES,
+    }, (err, stdout) => resolve(err ? null : stdout));
+  });
+  return bytes?.length ? { success: true, mime, bytes } : { success: false };
+}, 'Falha na miniatura'));
 
 ipcMain.handle('get-app-version', () => app.getVersion());
 

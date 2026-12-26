@@ -4,6 +4,7 @@ const path = require('path');
 const os = require('os');
 const { URL } = require('url');
 const {
+  isTrustedRequest,
   resolveUnderRoots,
   listDir,
   sendFile,
@@ -38,9 +39,7 @@ function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type,Range',
+    'X-Content-Type-Options': 'nosniff',
   });
   res.end(body);
 }
@@ -72,7 +71,7 @@ function listPcRoots(getRoots) {
   return roots.filter((r) => r && r.path && fs.existsSync(r.path));
 }
 
-function startRemoteServer(handlers) {
+function startRemoteServer(handlers, port = REMOTE_PORT) {
   const mobileHtmlPath = path.join(__dirname, 'mobile.html');
   let mobileHtmlCache = null;
   let mobileHtmlMtimeMs = 0;
@@ -90,18 +89,10 @@ function startRemoteServer(handlers) {
   }
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type,Range',
-      });
-      return res.end();
-    }
+    if (!isTrustedRequest(req)) return sendJson(res, 403, { success: false, message: 'Origem não permitida.' });
 
     try {
+      const url = new URL(req.url, 'http://127.0.0.1');
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/mobile')) {
         const html = getMobileHtml();
         res.writeHead(200, {
@@ -214,7 +205,7 @@ function startRemoteServer(handlers) {
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(REMOTE_PORT, '0.0.0.0', () => {
+    server.listen(port, '0.0.0.0', () => {
       const ips = getLanAddresses();
       const urls = (ips.length ? ips : ['127.0.0.1']).map((ip) => `http://${ip}:${REMOTE_PORT}`);
       resolve({

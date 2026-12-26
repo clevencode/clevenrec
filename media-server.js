@@ -4,7 +4,9 @@
  */
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { pipeline } = require('stream');
 const { URL } = require('url');
 
 const MEDIA_PORT = 8788;
@@ -47,12 +49,25 @@ function mimeOf(name) {
   return map[ext] || 'application/octet-stream';
 }
 
+/**
+ * Só a própria página fala com os servidores. Sem isto, um site aberto no navegador
+ * leria as pastas do PC: direto (Origin) ou com um domínio apontado para este IP (Host).
+ */
+function isTrustedRequest(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const name = host.replace(/:\d+$/, '');
+  const machine = os.hostname().toLowerCase();
+  const known = /^\d{1,3}(\.\d{1,3}){3}$/.test(name) || ['localhost', machine, `${machine}.local`].includes(name);
+  const { origin } = req.headers;
+  return known && (!origin || origin.toLowerCase() === `http://${host}`);
+}
+
 function sendJson(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
   });
   res.end(body);
 }
@@ -134,6 +149,16 @@ function sendFile(req, res, filePath) {
   const mime = mimeOf(path.basename(filePath));
   const total = st.size;
   const range = req.headers.range;
+  const headers = {
+    'Content-Type': mime,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=60',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  // Um SVG baixado pode trazer script; aberto sozinho, fica sem permissões.
+  if (mime === 'image/svg+xml') headers['Content-Security-Policy'] = 'sandbox';
+  // Arquivo bloqueado ou leitor que desiste a meio: encerra só esta resposta, não a app.
+  const send = (options) => pipeline(fs.createReadStream(filePath, options), res, () => {});
 
   if (range) {
     const m = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -149,25 +174,16 @@ function sendFile(req, res, filePath) {
     }
     end = Math.min(end, total - 1);
     res.writeHead(206, {
+      ...headers,
       'Content-Range': `bytes ${start}-${end}/${total}`,
-      'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1,
-      'Content-Type': mime,
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'private, max-age=60',
     });
-    fs.createReadStream(filePath, { start, end }).pipe(res);
+    send({ start, end });
     return;
   }
 
-  res.writeHead(200, {
-    'Content-Type': mime,
-    'Content-Length': total,
-    'Accept-Ranges': 'bytes',
-    'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'private, max-age=60',
-  });
-  fs.createReadStream(filePath).pipe(res);
+  res.writeHead(200, { ...headers, 'Content-Length': total });
+  send();
 }
 
 function browserHtml(port) {
@@ -314,18 +330,10 @@ function startMediaServer(options = {}) {
     : () => [];
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET,OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type,Range',
-      });
-      return res.end();
-    }
+    if (!isTrustedRequest(req)) return sendJson(res, 403, { success: false, message: 'Origem não permitida.' });
 
     try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/browse')) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
         return res.end(browserHtml(MEDIA_PORT));
@@ -384,7 +392,7 @@ function startMediaServer(options = {}) {
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(MEDIA_PORT, '127.0.0.1', () => {
+    server.listen(options.port ?? MEDIA_PORT, '127.0.0.1', () => {
       resolve({
         server,
         port: MEDIA_PORT,
@@ -397,9 +405,7 @@ function startMediaServer(options = {}) {
 
 module.exports = {
   startMediaServer,
-  MEDIA_PORT,
-  kindOf,
-  mimeOf,
+  isTrustedRequest,
   resolveUnderRoots,
   listDir,
   sendFile,

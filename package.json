@@ -5,6 +5,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
+    "test": "node tests/run.js",
     "build": "electron-builder --win",
     "build:win": "electron-builder --win nsis portable --x64",
     "dist": "npm run build:win"
@@ -34,6 +35,7 @@
       "renderer.js",
       "remote-server.js",
       "media-server.js",
+      "device-paths.js",
       "win-window.ps1",
       "index.html",
       "mobile.html",

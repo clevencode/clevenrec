@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('api', {
   pathForFile: (file) => webUtils.getPathForFile(file),
   transferCancel: () => ipcRenderer.invoke('transfer-cancel'),
   transferPreview: (payload) => ipcRenderer.invoke('transfer-preview', payload),
+  fileThumb: (payload) => ipcRenderer.invoke('file-thumb', payload),
   pcRoots: () => ipcRenderer.invoke('pc-roots'),
   pcList: (payload) => ipcRenderer.invoke('pc-list', payload),
   pcPreview: (payload) => ipcRenderer.invoke('pc-preview', payload),
